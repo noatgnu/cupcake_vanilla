@@ -243,6 +243,7 @@ from .serializers import (
     VocabularyTermSerializer,
     VocabularyUpdateSerializer,
 )
+from .tasks.export_utils import export_sdrf_data
 from .tasks.import_utils import (
     apply_column_override,
     compute_column_override_diff,
@@ -4675,132 +4676,44 @@ class MetadataManagementViewSet(viewsets.GenericViewSet):
     )
     @action(detail=False, methods=["post"])
     def export_sdrf_file(self, request):
-        """Export metadata as SDRF file (matching original CUPCAKE)."""
+        """Export a table as an SDRF file, the same way as the background export does."""
         serializer = MetadataExportSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-
         data = serializer.validated_data
 
-        # Get metadata table
         try:
             metadata_table = MetadataTable.objects.get(id=data["metadata_table_id"])
         except (MetadataTable.DoesNotExist, KeyError):
-            return Response(
-                {"error": "metadata_table_id is required"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            return Response({"error": "metadata_table_id is required"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Check if async processing is requested
         if data.get("async_processing", False):
-            # Queue async task
-            async_view = AsyncExportViewSet()
-            return async_view.sdrf_file(request)
+            return AsyncExportViewSet().sdrf_file(request)
 
         if not metadata_table.can_view(request.user):
             return Response(
-                {"error": "Permission denied: cannot view this metadata table"},
-                status=status.HTTP_403_FORBIDDEN,
+                {"error": "Permission denied: cannot view this metadata table"}, status=status.HTTP_403_FORBIDDEN
             )
 
-        # Get metadata columns (user can specify specific columns or get all)
-        if data.get("metadata_column_ids"):
-            metadata_columns = metadata_table.columns.filter(id__in=data["metadata_column_ids"])
-        else:
-            metadata_columns = metadata_table.columns.all()
-
-        # Filter out hidden columns for SDRF export (SDRF standard doesn't support hidden columns)
-        visible_metadata = metadata_columns.filter(hidden=False)
-
-        # Sort metadata and get structured output for SDRF format
-        result_data, _ = sort_metadata(list(visible_metadata), metadata_table.sample_count, metadata_table)
-
-        # Add pool data if requested and pools exist (original CUPCAKE logic)
-        if data.get("include_pools", True):
-            pools = list(metadata_table.sample_pools.all())
-            if pools:
-                # Add SN= rows for reference pools (original CUPCAKE approach)
-                for pool in pools:
-                    if pool.is_reference and pool.sdrf_value:
-                        # Create a pool row following original CUPCAKE format
-                        pool_row = ["" for _ in result_data[0]]  # Initialize with empty values
-
-                        # Find the pooled sample column index
-                        pooled_column_index = None
-                        for i, header in enumerate(result_data[0]):
-                            header_lower = header.lower()
-                            if "pooled sample" in header_lower or "pooled_sample" in header_lower:
-                                pooled_column_index = i
-                                break
-
-                        # Find the source name column index
-                        source_name_column_index = None
-                        for i, header in enumerate(result_data[0]):
-                            header_lower = header.lower()
-                            if "source name" in header_lower or "source_name" in header_lower:
-                                source_name_column_index = i
-                                break
-
-                        # Set pool data in the row
-                        if pooled_column_index is not None:
-                            pool_row[pooled_column_index] = pool.sdrf_value
-
-                        if source_name_column_index is not None:
-                            pool_row[source_name_column_index] = pool.pool_name
-
-                        # Fill other columns with pool-specific default values
-                        for i, metadata_column in enumerate(visible_metadata):
-                            if i < len(pool_row) and not pool_row[i]:  # Only fill empty cells
-                                # Use column default value or check column flags for appropriate empty value
-                                if metadata_column.value:
-                                    pool_row[i] = metadata_column.value
-                                elif metadata_column.not_applicable:
-                                    pool_row[i] = "not applicable"
-                                elif metadata_column.not_available:
-                                    pool_row[i] = "not available"
-
-                        # Add pool row to results
-                        result_data.append(pool_row)
-
-        # Convert to tab-separated format (SDRF standard)
-        sdrf_content = []
-        for row in result_data:
-            # Convert all values to strings and handle None values
-            str_row = [str(cell) if cell is not None else "" for cell in row]
-            sdrf_content.append("\t".join(str_row))
-
-        sdrf_text = "\n".join(sdrf_content)
-
-        # Validate SDRF format if validation was requested
-        validation_results = None
-        if data.get("validate_sdrf", False):
-            try:
-                validation_results = validate_sdrf(result_data)
-            except Exception as e:
-                validation_results = {
-                    "errors": [f"SDRF validation failed: {str(e)}"],
-                    "warnings": [],
-                    "suggestions": [],
-                }
-
-        # Return as downloadable file
-        response = HttpResponse(sdrf_text, content_type="text/tab-separated-values")
-
-        # Create filename based on metadata table name
+        result = export_sdrf_data(
+            metadata_table,
+            request.user,
+            metadata_column_ids=data.get("metadata_column_ids"),
+            include_pools=data.get("include_pools", False),
+            validate_sdrf=data.get("validate_sdrf", False),
+        )
+        response = HttpResponse(result["sdrf_content"], content_type="text/tab-separated-values")
         safe_filename = "".join(c for c in metadata_table.name if c.isalnum() or c in (" ", "-", "_")).rstrip()
-        safe_filename = safe_filename.replace(" ", "_")
-        response["Content-Disposition"] = f'attachment; filename="{safe_filename}_metadata.sdrf"'
+        response["Content-Disposition"] = f'attachment; filename="{safe_filename.replace(" ", "_")}_metadata.sdrf"'
 
-        # Add validation results as headers if available
+        validation_results = result.get("validation_results")
         if validation_results:
             response["X-SDRF-Validation-Errors"] = str(len(validation_results.get("errors", [])))
             response["X-SDRF-Validation-Warnings"] = str(len(validation_results.get("warnings", [])))
             if validation_results.get("errors"):
-                # Include first few errors in header (truncated for header length limits)
                 error_summary = "; ".join(validation_results["errors"][:3])
-                if len(error_summary) > 200:
-                    error_summary = error_summary[:197] + "..."
-                response["X-SDRF-Validation-Error-Summary"] = error_summary
-
+                response["X-SDRF-Validation-Error-Summary"] = (
+                    error_summary if len(error_summary) <= 200 else error_summary[:197] + "..."
+                )
         return response
 
 

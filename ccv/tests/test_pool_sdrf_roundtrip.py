@@ -144,3 +144,30 @@ class PoolCreatedInTheAppTests(TestCase):
         self.assertEqual(rows[0]["characteristics[pooled sample]"], "SN=sample_1;SN=sample_2")
         self.assertEqual(rows[0]["comment[data file]"], "file02.raw")
         self.assertEqual(rows[0]["characteristics[age]"], "pooled")
+
+    def test_the_download_endpoint_writes_the_same_pool_row(self):
+        client = APIClient()
+        client.force_authenticate(self.owner)
+        created = client.post(
+            "/api/v1/sample-pools/",
+            {"metadata_table": self.table.id, "pool_name": "pooled_ref", "pooled_and_independent_samples": [1, 2]},
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        response = client.post(
+            "/api/v1/metadata-management/export_sdrf_file/",
+            {
+                "metadata_table_id": self.table.id,
+                "metadata_column_ids": list(self.table.columns.values_list("id", flat=True)),
+                "sample_number": self.table.sample_count,
+                "include_pools": True,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        lines = response.content.decode().strip().split("\n")
+        header = lines[0].split("\t")
+        rows = [dict(zip(header, line.split("\t"))) for line in lines[1:]]
+        self.assertEqual([row["source name"] for row in rows], ["sample_1", "sample_2", "pooled_ref"])
+        self.assertEqual(rows[2]["characteristics[pooled sample]"], "SN=sample_1;SN=sample_2")
+        self.assertEqual(rows[2]["characteristics[age]"], "pooled")
