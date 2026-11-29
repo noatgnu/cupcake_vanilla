@@ -270,6 +270,24 @@ from .vocabularies.plugins import plugin_vocabulary_key
 from .vocabularies.store import finish_load, store_term_batch
 
 
+def column_data_with_visible_template(column_data: dict, user) -> dict:
+    """
+    Column data for a new column, linked to its template only when the template exists and the user can see it.
+
+    Otherwise the column is still added, without the link.
+    """
+    column_data = dict(column_data or {})
+    template_id = column_data.pop("template_id", None) or column_data.pop("template", None)
+    column_data.pop("template", None)
+    try:
+        template = MetadataColumnTemplate.objects.filter(id=int(template_id)).first() if template_id else None
+    except (TypeError, ValueError):
+        template = None
+    if template is not None and template.can_view(user):
+        column_data["template_id"] = template.id
+    return column_data
+
+
 @extend_schema_view(
     list=extend_schema(
         parameters=[
@@ -394,7 +412,7 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        column_data = request.data.get("column_data", {})
+        column_data = column_data_with_visible_template(request.data.get("column_data", {}), request.user)
         position = request.data.get("position")
 
         try:
@@ -428,7 +446,7 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        column_data = request.data.get("column_data", {})
+        column_data = column_data_with_visible_template(request.data.get("column_data", {}), request.user)
         position = request.data.get("position")
         auto_reorder = request.data.get("auto_reorder", True)
 
@@ -2454,7 +2472,7 @@ class MetadataTableTemplateViewSet(FilterMixin, viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        column_data = request.data.get("column_data", {})
+        column_data = column_data_with_visible_template(request.data.get("column_data", {}), request.user)
         position = request.data.get("position")
 
         try:
@@ -2557,7 +2575,7 @@ class MetadataTableTemplateViewSet(FilterMixin, viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        column_data = request.data.get("column_data", {})
+        column_data = column_data_with_visible_template(request.data.get("column_data", {}), request.user)
         position = request.data.get("position")
         auto_reorder = request.data.get("auto_reorder", True)
 

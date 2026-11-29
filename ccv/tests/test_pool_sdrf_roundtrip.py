@@ -171,3 +171,46 @@ class PoolCreatedInTheAppTests(TestCase):
         self.assertEqual([row["source name"] for row in rows], ["sample_1", "sample_2", "pooled_ref"])
         self.assertEqual(rows[2]["characteristics[pooled sample]"], "SN=sample_1;SN=sample_2")
         self.assertEqual(rows[2]["characteristics[age]"], "pooled")
+
+
+class PoolColumnAccessTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user("owner", password="pw")
+        self.outsider = User.objects.create_user("outsider", password="pw")
+        self.table = MetadataTable.objects.create(name="TMT study", owner=self.owner, sample_count=1)
+        import_sdrf_data_bulk(
+            sdrf(
+                ["sample_1", "homo sapiens", "45Y", "1", "not pooled", "run 1", "TMT126", "file01.raw"],
+                ["sample_2", "homo sapiens", "52Y", "2", "not pooled", "run 1", "TMT127N", "file01.raw"],
+            ),
+            self.table,
+            self.owner,
+            replace_existing=True,
+            override_sample_count=True,
+        )
+        client = APIClient()
+        client.force_authenticate(self.owner)
+        client.post(
+            "/api/v1/sample-pools/",
+            {"metadata_table": self.table.id, "pool_name": "pooled_ref", "pooled_and_independent_samples": [1, 2]},
+            format="json",
+        )
+        self.label = self.table.sample_pools.get().metadata_columns.get(name="comment[label]")
+
+    def edit_label(self, user):
+        client = APIClient()
+        client.force_authenticate(user)
+        return client.patch(f"/api/v1/metadata-columns/{self.label.id}/", {"value": "TMT131C"}, format="json")
+
+    def test_the_tables_owner_can_change_a_pools_value(self):
+        self.assertEqual(self.edit_label(self.owner).status_code, 200)
+        self.label.refresh_from_db()
+        self.assertEqual(self.label.value, "TMT131C")
+
+    def test_someone_who_cannot_edit_the_table_cannot_change_or_see_its_pools_values(self):
+        self.assertIn(self.edit_label(self.outsider).status_code, (403, 404))
+        self.label.refresh_from_db()
+        self.assertEqual(self.label.value, "")
+        client = APIClient()
+        client.force_authenticate(self.outsider)
+        self.assertIn(client.get(f"/api/v1/metadata-columns/{self.label.id}/").status_code, (403, 404))

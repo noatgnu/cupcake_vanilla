@@ -142,6 +142,8 @@ class MetadataTableAccessPermission(BasePermission):
 class MetadataColumnAccessPermission(BasePermission):
     """
     Permission class for metadata column access with staff_only support.
+
+    A pool's column follows the permissions of the pool's table.
     """
 
     def has_object_permission(self, request, view, obj):
@@ -149,6 +151,11 @@ class MetadataColumnAccessPermission(BasePermission):
         metadata_table = obj.metadata_table
         user = request.user
         is_read_only = request.method in ["GET", "HEAD", "OPTIONS"]
+
+        if metadata_table is None:
+            pool = obj.sample_pools.select_related("metadata_table").first()
+            if pool is not None:
+                metadata_table = pool.metadata_table
 
         if metadata_table is None:
             if hasattr(obj, "ccv_metadatatabletemplate_templates") and obj.ccv_metadatatabletemplate_templates.exists():

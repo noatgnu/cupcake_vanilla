@@ -48,3 +48,26 @@ class AddColumnFromTemplateTests(APITestCase):
         )
         self.assertEqual(response.status_code, 200, response.data)
         self.assertIsNone(self.table.columns.get(name="comment[notes]").template_id)
+
+    def add(self, template_id):
+        return self.client.post(
+            f"/api/v1/metadata-tables/{self.table.id}/add_column_with_auto_reorder/",
+            {"column_data": {"name": "comment[notes]", "type": "comment", "template_id": template_id}},
+            format="json",
+        )
+
+    def test_a_column_added_with_a_template_that_does_not_exist_is_added_without_the_link(self):
+        self.assertEqual(self.add(999999).status_code, 200)
+        self.assertIsNone(self.table.columns.get(name="comment[notes]").template_id)
+
+    def test_a_column_added_with_someone_elses_private_template_is_added_without_the_link(self):
+        stranger = User.objects.create_user("stranger", password="pw")
+        private = MetadataColumnTemplate.objects.create(
+            name="internal notes",
+            column_name="comment[notes]",
+            column_type="comment",
+            owner=stranger,
+            visibility="private",
+        )
+        self.assertEqual(self.add(private.id).status_code, 200)
+        self.assertIsNone(self.table.columns.get(name="comment[notes]").template_id)
