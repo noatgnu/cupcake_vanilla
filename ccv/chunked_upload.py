@@ -20,7 +20,7 @@ from ccc.models import AsyncTaskStatus
 from .models import MetadataColumn, MetadataTable, SamplePool
 from .tasks.import_tasks import import_excel_task, import_sdrf_task
 from .tasks.validation_tasks import validate_sdrf_file_task
-from .utils import apply_ontology_mapping_to_column, detect_pooled_samples, parse_sn_source_names
+from .utils import DEFAULT_SCHEMA_NAMES, apply_ontology_mapping_to_column, detect_pooled_samples, parse_sn_source_names
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +114,7 @@ class MetadataChunkedUploadView(ChunkedUploadView):
                     schema_names = list(schema_names_raw)
 
                 validation_options = {
-                    "schema_names": schema_names or ["default"],
+                    "schema_names": schema_names or DEFAULT_SCHEMA_NAMES,
                     "skip_ontology": _parse_bool_param(request.data, "skip_ontology"),
                     "use_ols_cache_only": _parse_bool_param(request.data, "use_ols_cache_only"),
                 }

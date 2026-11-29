@@ -692,6 +692,8 @@ def _calculate_most_common_value_for_column(data_rows, pooled_sample_indices, co
     return most_common_value
 
 
+DEFAULT_SCHEMA_NAMES = ["ms-proteomics"]
+
 SAMPLE_PROPERTY_PREFIXES = ("characteristics[", "factor value[")
 
 

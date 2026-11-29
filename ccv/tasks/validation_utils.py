@@ -6,12 +6,14 @@ import logging
 from typing import Any, Dict
 
 from django.contrib.auth.models import User
+from django.utils import timezone
 
 from sdrf_pipelines.sdrf.schemas import SchemaRegistry, SchemaValidator
 from sdrf_pipelines.sdrf.sdrf import read_sdrf
 
 from ccv.models import MetadataTable
 from ccv.tasks.export_utils import export_sdrf_data
+from ccv.utils import DEFAULT_SCHEMA_NAMES
 
 
 def _validate_against_schema(
@@ -79,7 +81,7 @@ def validate_sdrf_file_content(file_content: str, validation_options: Dict[str, 
     Args:
         file_content: Raw tab-separated SDRF file content as a string
         validation_options: Optional dict with keys:
-            - schema_names: List of schema names (default: ["default"])
+            - schema_names: List of schema names (default: ["ms-proteomics"])
             - use_ols_cache_only: Use only cached OLS data (default: False)
             - skip_ontology: Skip ontology validation (default: False)
 
@@ -89,11 +91,9 @@ def validate_sdrf_file_content(file_content: str, validation_options: Dict[str, 
     if validation_options is None:
         validation_options = {}
 
-    schema_names = validation_options.get("schema_names", ["default"]) or ["default"]
+    schema_names = validation_options.get("schema_names") or DEFAULT_SCHEMA_NAMES
     use_ols_cache_only = validation_options.get("use_ols_cache_only", False)
     skip_ontology = validation_options.get("skip_ontology", False)
-
-    from django.utils import timezone
 
     result = {
         "success": True,
@@ -160,7 +160,7 @@ def validate_metadata_table(
         user: User performing the validation
         validation_options: Optional validation configuration containing:
             - include_pools: Whether to include sample pools (default: True)
-            - schema_names: List of schema names to validate against (default: ["default"])
+            - schema_names: List of schema names to validate against (default: ["ms-proteomics"])
             - use_ols_cache_only: Whether to use only cached OLS data (default: False)
             - skip_ontology: Whether to skip ontology validation (default: False)
 
@@ -179,12 +179,9 @@ def validate_metadata_table(
         validation_options = {}
 
     include_pools = validation_options.get("include_pools", True)
-    schema_names = validation_options.get("schema_names", ["default"])
+    schema_names = validation_options.get("schema_names") or DEFAULT_SCHEMA_NAMES
     use_ols_cache_only = validation_options.get("use_ols_cache_only", False)
     skip_ontology = validation_options.get("skip_ontology", False)
-
-    if not schema_names:
-        schema_names = ["default"]
 
     validation_results = {
         "success": True,
@@ -202,8 +199,6 @@ def validate_metadata_table(
     }
 
     try:
-        from django.utils import timezone
-
         validation_results["validation_timestamp"] = timezone.now().isoformat()
 
         export_result = export_sdrf_data(

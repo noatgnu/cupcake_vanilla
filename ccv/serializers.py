@@ -38,6 +38,7 @@ from .models import (
     VocabularyTerm,
 )
 from .ontology_registry import registry
+from .utils import DEFAULT_SCHEMA_NAMES
 
 
 def validate_vocabulary_key(value, user=None, metadata_table=None):
@@ -1437,7 +1438,7 @@ class MetadataValidationSerializer(serializers.Serializer):
     schema_names = serializers.ListField(
         child=serializers.CharField(max_length=100),
         required=False,
-        default=["default"],
+        default=DEFAULT_SCHEMA_NAMES,
         help_text="List of schema names to validate against (e.g., ['default', 'human', 'cell_lines'])",
     )
     skip_ontology = serializers.BooleanField(

@@ -46,6 +46,7 @@ from ccv.tasks import (
     import_sdrf_task,
     validate_metadata_table_task,
 )
+from ccv.utils import DEFAULT_SCHEMA_NAMES
 
 
 def _effective_import_type(requested_import_type: str, user) -> str:
@@ -780,7 +781,7 @@ class AsyncValidationViewSet(viewsets.GenericViewSet):
         validation_options = {
             "validate_sdrf_format": data.get("validate_sdrf_format", True),
             "include_pools": data.get("include_pools", True),
-            "schema_names": data.get("schema_names", ["default"]),
+            "schema_names": data.get("schema_names") or DEFAULT_SCHEMA_NAMES,
             "skip_ontology": data.get("skip_ontology", False),
         }
 
