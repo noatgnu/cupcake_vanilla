@@ -50,6 +50,22 @@ def _create_safe_filename(base_name: str, extension: str, max_length: int = 200)
     return f"{safe_base}{extension}"
 
 
+def _without_pooled_only_rows(result_data: List[List[str]], metadata_table) -> List[List[str]]:
+    """
+    Drop the rows of samples that exist only inside pools.
+
+    Such samples were never measured on their own, so they appear only by name in their pool's SN= list. A sample that
+    is also run on its own in any pool keeps its row.
+    """
+    pooled_only, independent = set(), set()
+    for pool in metadata_table.sample_pools.all():
+        pooled_only.update(pool.pooled_only_samples or [])
+        independent.update(pool.pooled_and_independent_samples or [])
+    dropped = pooled_only - independent
+    sample_count = metadata_table.sample_count
+    return [row for index, row in enumerate(result_data) if not (1 <= index <= sample_count and index in dropped)]
+
+
 def export_sdrf_data(
     metadata_table,
     user,
@@ -111,7 +127,7 @@ def export_sdrf_data(
                     frac_id_col_idx = idx
 
             for pool in pools:
-                if not pool.is_reference or not pool.sdrf_value:
+                if not pool.all_pooled_samples:
                     continue
 
                 pool_col_values: Dict[str, str] = {}
@@ -121,7 +137,11 @@ def export_sdrf_data(
                 all_member_indices = (pool.pooled_and_independent_samples or []) + (pool.pooled_only_samples or [])
 
                 fractions: Dict[str, List] = {}
-                if data_file_col_idx is not None and all_member_indices:
+                if (
+                    data_file_col_idx is not None
+                    and all_member_indices
+                    and not pool_col_values.get("comment[data file]")
+                ):
                     for sample_idx in all_member_indices:
                         if 0 < sample_idx < len(result_data):
                             sample_row = result_data[sample_idx]
@@ -171,7 +191,9 @@ def export_sdrf_data(
                             pool_row[col_idx] = val
                     result_data.append(pool_row)
 
-    # Convert to tab-separated format (SDRF standard)
+    if include_pools:
+        result_data = _without_pooled_only_rows(result_data, metadata_table)
+
     sdrf_content = []
     for row in result_data:
         # Convert all values to strings and handle None values

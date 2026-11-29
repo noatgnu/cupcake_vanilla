@@ -1023,8 +1023,8 @@ class SDRFImportAPITest(APITestCase):
 
     def test_import_sdrf_pooled_value_multi_pool(self):
         """
-        Regression test: SDRF where pool rows carry 'pooled' (not SN=) and multiple distinct
-        pools appear across fractions must produce one SamplePool per distinct pool name.
+        Rows whose pooled sample value is 'pooled' are pools of unknown members; they are imported as samples that keep
+        'pooled', one per fraction, and no SamplePool is made from them.
         """
         header = "\t".join(
             [
@@ -1065,16 +1065,13 @@ class SDRFImportAPITest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
 
         self.metadata_table.refresh_from_db()
-        pools = self.metadata_table.sample_pools.all()
-        pool_names = sorted(pools.values_list("pool_name", flat=True))
-        self.assertEqual(pools.count(), 2, f"Expected 2 pools, got {pools.count()}: {pool_names}")
-        self.assertIn("Pool_A", pool_names)
-        self.assertIn("Pool_B", pool_names)
+        self.assertEqual(self.metadata_table.sample_pools.count(), 0)
+        self.assertEqual(self.metadata_table.sample_count, 8)
 
     def test_import_sdrf_pooled_value_multi_pool_round_trip(self):
         """
         Round-trip test: import SDRF where pool rows carry 'pooled' (no SN=), export, re-import,
-        and verify both Pool_A and Pool_B survive the cycle with 'pooled' in the pooled column.
+        and verify the Pool_A and Pool_B rows survive the cycle with 'pooled' in the pooled column.
         """
         from ccv.tasks.export_utils import export_sdrf_data
 
@@ -1119,7 +1116,7 @@ class SDRFImportAPITest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
 
         self.metadata_table.refresh_from_db()
-        self.assertEqual(self.metadata_table.sample_pools.count(), 2)
+        self.assertEqual(self.metadata_table.sample_pools.count(), 0)
 
         # --- Export ---
         export_result = export_sdrf_data(self.metadata_table, self.user, include_pools=True)
@@ -1153,10 +1150,9 @@ class SDRFImportAPITest(APITestCase):
         self.assertEqual(response2.status_code, status.HTTP_200_OK, response2.content)
 
         self.metadata_table.refresh_from_db()
-        reimport_pool_names = sorted(self.metadata_table.sample_pools.values_list("pool_name", flat=True))
-        self.assertEqual(len(reimport_pool_names), 2, f"Re-import pools: {reimport_pool_names}")
-        self.assertIn("Pool_A", reimport_pool_names)
-        self.assertIn("Pool_B", reimport_pool_names)
+        self.assertEqual(self.metadata_table.sample_count, 8)
+        reexported = export_sdrf_data(self.metadata_table, self.user, include_pools=True)["sdrf_content"]
+        self.assertEqual(reexported, exported_text)
 
     def test_import_sdrf_replace_existing_false(self):
         """Test SDRF import without replacing existing data."""

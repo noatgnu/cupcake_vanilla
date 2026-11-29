@@ -246,10 +246,10 @@ from .serializers import (
 from .tasks.import_utils import (
     apply_column_override,
     compute_column_override_diff,
+    import_sdrf_data_bulk,
     parse_override_file,
     suggest_mapping_by_name,
     suggest_mapping_by_position,
-    synchronize_pools_with_import_data,
 )
 from .tasks.vocabulary_tasks import import_vocabulary_task
 from .utils import (
@@ -258,7 +258,6 @@ from .utils import (
     apply_ontology_mapping_to_column,
     create_pool_metadata_from_table_columns,
     detect_ontology_type,
-    parse_sn_source_names,
     sort_metadata,
     sort_pool_metadata,
     update_pooled_sample_column_for_table,
@@ -4175,362 +4174,60 @@ class MetadataManagementViewSet(viewsets.GenericViewSet):
     )
     @action(detail=False, methods=["post"], parser_classes=[MultiPartParser])
     def import_sdrf_file(self, request):
-        """Import metadata from SDRF file with intelligent column matching and schema organization."""
+        """Import metadata from an SDRF file into a table, the same way as the chunked upload does."""
         serializer = MetadataImportSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-
         data = serializer.validated_data
 
-        # Check if async processing is requested
         if data.get("async_processing", False):
-            # Queue async task
-            async_view = AsyncImportViewSet()
-            return async_view.sdrf_file(request)
+            return AsyncImportViewSet().sdrf_file(request)
 
         try:
-            # Read and parse SDRF file
             file_content = data["file"].read().decode("utf-8")
-            lines = file_content.strip().split("\n")
+        except UnicodeDecodeError:
+            return Response({"error": "The file is not UTF-8 text"}, status=status.HTTP_400_BAD_REQUEST)
+        lines = [line.split("\t") for line in file_content.strip().split("\n") if line.strip()]
+        if not lines:
+            return Response({"error": "Empty file"}, status=status.HTTP_400_BAD_REQUEST)
 
-            if not lines:
-                return Response({"error": "Empty file"}, status=status.HTTP_400_BAD_REQUEST)
-
-            # Parse headers and data
-            headers = lines[0].split("\t")
-            data_rows = [line.split("\t") for line in lines[1:]]
-
-            # Check for pooled sample column and identify pool data (original CUPCAKE logic)
-            pooled_column_index = None
-            pooled_rows = []
-            sn_rows = []
-
-            for i, header in enumerate(headers):
-                header_lower = header.lower()
-                if "pooled sample" in header_lower or "pooled_sample" in header_lower:
-                    pooled_column_index = i
-                    break
-
-            # If we found a pooled sample column, process the data
-            if pooled_column_index is not None:
-                for row_index, row in enumerate(data_rows):
-                    if pooled_column_index < len(row):
-                        pooled_value = row[pooled_column_index].strip()
-                        if pooled_value.startswith("SN="):
-                            sn_rows.append(row_index)
-                        elif pooled_value.lower() == "pooled":
-                            pooled_rows.append(row_index)
-
-            # Get target metadata table
-            try:
-                metadata_table = MetadataTable.objects.get(id=data["metadata_table_id"])
-            except MetadataTable.DoesNotExist:
-                return Response(
-                    {"error": "Invalid metadata_table_id"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            if not metadata_table.can_edit(request.user):
-                return Response(
-                    {"error": "Permission denied: cannot edit this metadata table"},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-
-            # Clear existing columns if replace_existing is True
-            if data.get("replace_existing"):
-                metadata_table.columns.all().delete()
-                metadata_table.sample_pools.all().delete()
-
-            # Remove SN= rows from data before general processing (original CUPCAKE logic)
-            sn_data = []
-            if pooled_column_index is not None and sn_rows:
-                # Store SN= rows for later pool creation
-                for row_index in sorted(sn_rows, reverse=True):  # Reverse order to maintain indices
-                    if row_index < len(data_rows):
-                        sn_data.append(data_rows[row_index])
-                        del data_rows[row_index]
-
-            # Update sample count and extend/truncate data if needed (original CUPCAKE logic)
-            expected_sample_count = metadata_table.sample_count or len(data_rows)
-            if len(data_rows) != expected_sample_count:
-                # Extend the number of samples to match expected count and fill with empty strings
-                if len(data_rows) < expected_sample_count:
-                    data_rows.extend(
-                        [["" for i in range(len(headers))] for j in range(expected_sample_count - len(data_rows))]
-                    )
-                else:
-                    data_rows = data_rows[:expected_sample_count]
-
-                    # If we removed SN= rows and truncated data, add SN= rows back for pool creation
-                    if pooled_column_index is not None and sn_rows and sn_data:
-                        # Add SN= rows back to the end of the truncated data
-                        data_rows.extend(sn_data)
-                        # Update sn_rows indices to reflect their new positions at the end
-                        sn_rows = list(range(expected_sample_count, len(data_rows)))
-
-            # Update metadata table sample count
-            metadata_table.sample_count = len(data_rows)
-            metadata_table.save(update_fields=["sample_count"])
-
-            # Enhanced SDRF import with intelligent column matching and schema organization
-            created_columns = []
-            column_name_usage = {}  # Track how many times each name is used
-
-            # Get the metadata table template that existing columns come from
-            table_template = self._get_table_template(metadata_table)
-
-            # Process headers with intelligent template matching
-            for i, header in enumerate(headers):
-                # Parse header format: type[name] (original CUPCAKE format)
-                header_lower = header.lower()
-                if "[" in header_lower and "]" in header_lower:
-                    metadata_type = header_lower.split("[")[0].strip()
-                    name = header_lower.strip()
-                else:
-                    # Handle "source name" specifically, everything else remains "special"
-                    name = header_lower.strip()
-                    if name == "source name":
-                        metadata_type = "source_name"
-                    else:
-                        metadata_type = "special"
-                # Count usage of this column name
-                if name not in column_name_usage:
-                    column_name_usage[name] = 0
-                column_name_usage[name] += 1
-
-                # Try to find matching column in existing table or template
-                metadata_column = self._find_or_create_matching_column(
-                    name, metadata_type, metadata_table, table_template, i, column_name_usage[name]
-                )
-
-                created_columns.append(metadata_column)
-
-            # retrieve metadata columns after reordering
-            for i, metadata_column in enumerate(created_columns):
-                metadata_value_map = {}
-
-                # Process each data row for this column
-                for j, row in enumerate(data_rows):
-                    if i < len(row) and row[i]:
-                        cell_value = row[i].strip()
-
-                        if cell_value == "":
-                            continue
-
-                        # Handle "not applicable" and "not available" as sample-specific values
-                        if cell_value == "not applicable":
-                            value = "not applicable"
-                        elif cell_value == "not available":
-                            value = "not available"
-                        else:
-                            value = metadata_column.convert_sdrf_to_metadata(cell_value)
-
-                        if value not in metadata_value_map:
-                            metadata_value_map[value] = []
-                        metadata_value_map[value].append(j)
-
-                # Set the most common value as default
-                max_count = 0
-                max_value = None
-                for value in metadata_value_map:
-                    if len(metadata_value_map[value]) > max_count:
-                        max_count = len(metadata_value_map[value])
-                        max_value = value
-
-                if max_value:
-                    metadata_column.value = max_value
-
-                # Calculate modifiers for other values (exact original CUPCAKE logic)
-                modifiers = []
-                for value in metadata_value_map:
-                    if value != max_value:
-                        modifier = {"samples": [], "value": value}
-                        # Sort from lowest to highest. Add samples index. For continuous samples, add range
-                        samples = metadata_value_map[value]
-                        samples.sort()
-                        start = samples[0]
-                        end = samples[0]
-                        for i2 in range(1, len(samples)):
-                            if samples[i2] == end + 1:
-                                end = samples[i2]
-                            else:
-                                if start == end:
-                                    modifier["samples"].append(str(start + 1))
-                                else:
-                                    modifier["samples"].append(f"{start + 1}-{end + 1}")
-                                start = samples[i2]
-                                end = samples[i2]
-                        if start == end:
-                            modifier["samples"].append(str(start + 1))
-                        else:
-                            modifier["samples"].append(f"{start + 1}-{end + 1}")
-                        if len(modifier["samples"]) == 1:
-                            modifier["samples"] = modifier["samples"][0]
-                        else:
-                            modifier["samples"] = ",".join(modifier["samples"])
-                        modifiers.append(modifier)
-
-                if modifiers:
-                    # Store modifiers as native JSON object
-                    metadata_column.modifiers = modifiers
-
-                metadata_column.save()
-
-            created_pools = []
-            if data.get("create_pools") and pooled_column_index is not None:
-                # Find source name column
-                source_name_column_index = None
-                for idx, header in enumerate(headers):
-                    header_lower = header.lower()
-                    if "source name" in header_lower or "source_name" in header_lower:
-                        source_name_column_index = idx
-                        break
-
-                # Pool synchronization: track pools from import data (exact original CUPCAKE logic)
-                import_pools_data = []
-
-                if sn_rows and sn_data:
-                    # Case 1: There are rows with SN= values - create pools from them
-                    for pool_index, row in enumerate(sn_data):
-                        if pooled_column_index < len(row):
-                            sdrf_value = row[pooled_column_index].strip()
-
-                            if sdrf_value.startswith("SN="):
-                                source_names = parse_sn_source_names(sdrf_value)
-
-                                # Get pool name from source name column or use default
-                                pool_name = (
-                                    row[source_name_column_index]
-                                    if source_name_column_index is not None and source_name_column_index < len(row)
-                                    else f"Pool {pool_index + 1}"
-                                )
-
-                                # Find sample indices that match these source names
-                                pooled_only_samples = []
-                                pooled_and_independent_samples = []
-
-                                for sample_index, sample_row in enumerate(data_rows):
-                                    if source_name_column_index is not None and source_name_column_index < len(
-                                        sample_row
-                                    ):
-                                        sample_source_name = sample_row[source_name_column_index].strip()
-                                        if sample_source_name in source_names:
-                                            # Check if this sample is also marked as "not pooled" or independent
-                                            sample_pooled_value = ""
-                                            if pooled_column_index < len(sample_row):
-                                                sample_pooled_value = sample_row[pooled_column_index].strip().lower()
-
-                                            if (
-                                                sample_pooled_value == "not pooled"
-                                                or sample_pooled_value == ""
-                                                or sample_pooled_value == "independent"
-                                            ):
-                                                # Sample exists both in pool and as independent
-                                                pooled_and_independent_samples.append(sample_index + 1)
-                                            else:
-                                                # Sample is only in pool
-                                                pooled_only_samples.append(sample_index + 1)
-
-                                # Store pool data for synchronization
-                                import_pools_data.append(
-                                    {
-                                        "pool_name": pool_name,
-                                        "pooled_only_samples": pooled_only_samples,
-                                        "pooled_and_independent_samples": pooled_and_independent_samples,
-                                        "is_reference": True,  # SN= pools are reference pools
-                                        "metadata_row": row,
-                                        "sdrf_value": sdrf_value,
-                                        "all_data_rows": data_rows,
-                                    }
-                                )
-
-                elif pooled_rows:
-                    pools_by_name: dict[str, dict] = {}
-                    for row_index in pooled_rows:
-                        pool_name = "Pool 1"
-                        if (
-                            source_name_column_index is not None
-                            and row_index < len(data_rows)
-                            and source_name_column_index < len(data_rows[row_index])
-                        ):
-                            sn = data_rows[row_index][source_name_column_index].strip()
-                            if sn:
-                                pool_name = sn
-                        if pool_name not in pools_by_name:
-                            pools_by_name[pool_name] = {
-                                "pool_name": pool_name,
-                                "pooled_only_samples": [],
-                                "pooled_and_independent_samples": [],
-                                "is_reference": False,
-                                "metadata_row": data_rows[row_index],
-                                "sdrf_value": "pooled",
-                                "all_data_rows": data_rows,
-                            }
-                        pools_by_name[pool_name]["pooled_only_samples"].append(row_index + 1)
-
-                    import_pools_data.extend(pools_by_name.values())
-
-                # Synchronize pools with sophisticated logic (matching original CUPCAKE)
-                if import_pools_data:
-                    synchronize_pools_with_import_data(metadata_table, import_pools_data, created_columns, request.user)
-                    # Get the updated pools list for response
-                    created_pools = list(metadata_table.sample_pools.all())
-
-            if table_template:
-                if table_template.user_columns:
-                    schema_ids = set()
-                    for template_column in table_template.user_columns.all():
-                        if template_column.template:
-                            if template_column.template.schema:
-                                schema_ids.add(template_column.template.schema.id)
-                    if schema_ids:
-                        try:
-                            metadata_table.reorder_columns_by_schema(schema_ids=list(schema_ids))
-                        except Exception:
-                            metadata_table.normalize_column_positions()
-                    else:
-                        # No schemas found, just normalize positions
-                        metadata_table.normalize_column_positions()
-
-                    # Apply the same reordering logic to sample pool columns
-                    if created_pools:
-                        for pool in created_pools:
-                            if pool.metadata_columns.exists():
-                                if schema_ids:
-                                    try:
-                                        pool.reorder_pool_columns_by_schema(schema_ids=list(schema_ids))
-                                    except Exception:
-                                        pool.basic_pool_column_reordering()
-                                else:
-                                    # No schemas found, use basic section-based ordering for pools
-                                    pool.basic_pool_column_reordering()
-            else:
-                # No template available, just normalize positions
-                metadata_table.normalize_column_positions()
-
-                # Apply basic reordering to sample pool columns when no template available
-                if created_pools:
-                    for pool in created_pools:
-                        if pool.metadata_columns.exists():
-                            pool.basic_pool_column_reordering()
-
-            # Include validation results in response
-            response_data = {
-                "message": "SDRF file imported successfully",
-                "created_columns": len(created_columns),
-                "created_pools": len(created_pools),
-                "pools_detected": pooled_column_index is not None,
-                "sn_rows_count": len(sn_rows),
-                "pooled_rows_count": len(pooled_rows),
-                "sample_rows": len(data_rows),
-            }
-
-            return Response(response_data)
-
-        except Exception as e:
+        try:
+            metadata_table = MetadataTable.objects.get(id=data["metadata_table_id"])
+        except MetadataTable.DoesNotExist:
+            return Response({"error": "Invalid metadata_table_id"}, status=status.HTTP_400_BAD_REQUEST)
+        if not metadata_table.can_edit(request.user):
             return Response(
-                {"error": f"Import failed: {str(e)}"},
-                status=status.HTTP_400_BAD_REQUEST,
+                {"error": "Permission denied: cannot edit this metadata table"}, status=status.HTTP_403_FORBIDDEN
             )
+
+        pooled_index = next((index for index, header in enumerate(lines[0]) if "pooled sample" in header.lower()), None)
+        pooled_values = [
+            row[pooled_index].strip() for row in lines[1:] if pooled_index is not None and pooled_index < len(row)
+        ]
+
+        try:
+            result = import_sdrf_data_bulk(
+                file_content,
+                metadata_table,
+                request.user,
+                replace_existing=data.get("replace_existing", False),
+                create_pools=data.get("create_pools", True),
+                import_type=data.get("import_type", "user_metadata"),
+            )
+        except Exception as e:
+            return Response({"error": f"Import failed: {str(e)}"}, status=status.HTTP_400_BAD_REQUEST)
+
+        metadata_table.refresh_from_db()
+        return Response(
+            {
+                "message": "SDRF file imported successfully",
+                "created_columns": result["columns_created"],
+                "created_pools": result["pools_created"],
+                "pools_detected": pooled_index is not None,
+                "sn_rows_count": sum(value.startswith("SN=") for value in pooled_values),
+                "pooled_rows_count": sum(value.lower() == "pooled" for value in pooled_values),
+                "sample_rows": metadata_table.sample_count,
+            }
+        )
 
     @extend_schema(
         tags=["metadata-management"],

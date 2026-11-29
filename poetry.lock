@@ -2612,14 +2612,14 @@ redis = ">=3.5,<6 || >6"
 
 [[package]]
 name = "sdrf-pipelines"
-version = "0.1.6"
+version = "0.1.7"
 description = "Validate and convert SDRF files to configuration files for pipelines."
 optional = false
 python-versions = ">=3.10"
 groups = ["main"]
 files = [
-    {file = "sdrf_pipelines-0.1.6-py3-none-any.whl", hash = "sha256:dfe051f976ad5a07233df84ace8b274245c142ad2bd33965d894581066b6e2bf"},
-    {file = "sdrf_pipelines-0.1.6.tar.gz", hash = "sha256:30fb8053e5ee206a40d6d1685204aa9224262d627773c2f9fb7a5cb04a131173"},
+    {file = "sdrf_pipelines-0.1.7-py3-none-any.whl", hash = "sha256:c118f13f899a7c1ee38f4f37449e6cb18682b5d6d7988e59f2132bb543efa6ea"},
+    {file = "sdrf_pipelines-0.1.7.tar.gz", hash = "sha256:20d1e75d1024e1dcf5bec2dea00955bb5eec7ab80eb10860b66b4fa2225474af"},
 ]
 
 [package.dependencies]
@@ -3206,4 +3206,4 @@ brotli = ["brotli"]
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.12"
-content-hash = "ad409cdcb8f2cc976d6cae4bb7648d919e7fb95a6afa56b601f22250c9eaef18"
+content-hash = "4386600ba9c5a9b22442e36de3d829fdad1ca3f4a1f5483b9f92bdd95b7953fa"

@@ -8,6 +8,11 @@ for handling SDRF files, Excel templates, and metadata operations.
 import io
 import itertools
 import logging
+import os
+import pickle
+import shutil
+import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple, TypedDict
 
@@ -142,8 +147,9 @@ def sort_metadata(
                 sample_number_1_based = sample_idx + 1
                 if sample_number_1_based in pooled_sample_status:
                     value = pooled_sample_status[sample_number_1_based]
+                elif (modifier_values[metadata.id].get(sample_number_1_based) or metadata.value) == "pooled":
+                    value = "pooled"
                 else:
-                    # Independent samples that are not in any pool show as "not pooled"
                     value = "not pooled"
             else:
                 value = modifier_values[metadata.id].get(sample_idx + 1, "")
@@ -657,7 +663,6 @@ def _calculate_most_common_value_for_column(data_rows, pooled_sample_indices, co
     Returns:
         Most common value among the pooled samples for this column
     """
-    from collections import Counter
 
     values = []
 
@@ -687,111 +692,59 @@ def _calculate_most_common_value_for_column(data_rows, pooled_sample_indices, co
     return most_common_value
 
 
-def create_pool_metadata_from_table_columns(pool):
-    """
-    Create metadata columns for a pool based on the parent table's columns.
-    This ensures the pool has all necessary metadata columns with appropriate values.
-
-    Args:
-        pool: SamplePool instance
-    """
-    from .models import MetadataColumn
-
-    # Get the parent table's columns
-    table_columns = list(pool.metadata_table.columns.all())
-
-    # Clear existing pool metadata columns
-    pool.metadata_columns.clear()
-
-    for table_column in table_columns:
-        if "pooled sample" in table_column.name.lower():
-            # Set pooled sample column to SN= value
-            pool_metadata_column = MetadataColumn.objects.create(
-                name=table_column.name,
-                type=table_column.type,
-                value=pool.sdrf_value,  # This will generate SN=source1,source2,...
-                mandatory=table_column.mandatory,
-                hidden=table_column.hidden,
-            )
-        elif "source name" in table_column.name.lower():
-            # Set source name column to pool name
-            pool_metadata_column = MetadataColumn.objects.create(
-                name=table_column.name,
-                type=table_column.type,
-                value=pool.pool_name,
-                mandatory=table_column.mandatory,
-                hidden=table_column.hidden,
-            )
-        else:
-            # For other columns, calculate the most common value among pool samples
-            pool_value = _calculate_most_common_value_for_pool_column(pool, table_column)
-            pool_metadata_column = MetadataColumn.objects.create(
-                name=table_column.name,
-                type=table_column.type,
-                value=pool_value,
-                mandatory=table_column.mandatory,
-                hidden=table_column.hidden,
-            )
-
-        # Add the metadata column to the pool
-        pool.metadata_columns.add(pool_metadata_column)
+SAMPLE_PROPERTY_PREFIXES = ("characteristics[", "factor value[")
 
 
-def _calculate_most_common_value_for_pool_column(pool, table_column):
-    """Calculate the most common value for a column among pool samples."""
-    from collections import Counter
-
-    pooled_sample_indices = pool.pooled_only_samples + pool.pooled_and_independent_samples
+def pool_member_values(pool, table_column) -> List[str]:
+    """Each member sample's value in a table column, in sample order."""
+    per_sample = sample_modifier_values(table_column.modifiers)
     values = []
+    for index in pool.all_pooled_samples:
+        value = per_sample.get(index) or table_column.value or ""
+        if not value and table_column.not_applicable:
+            value = "not applicable"
+        elif not value and table_column.not_available:
+            value = "not available"
+        values.append(value)
+    return values
 
-    # Check if the table column has modifiers for specific samples
-    if table_column.modifiers and isinstance(table_column.modifiers, list):
-        for sample_idx in pooled_sample_indices:
-            sample_value = None
 
-            # Look for sample-specific modifiers
-            for modifier in table_column.modifiers:
-                if isinstance(modifier, dict):
-                    sample_range = modifier.get("samples", "")
-                    if sample_range:
-                        sample_indices = []
-                        for part in sample_range.split(","):
-                            part = part.strip()
-                            if "-" in part:
-                                start, end = part.split("-")
-                                sample_indices.extend(range(int(start), int(end) + 1))
-                            else:
-                                sample_indices.append(int(part))
+def pool_column_value(pool, table_column) -> str:
+    """
+    The value a pool takes in one of its table's columns.
 
-                        if sample_idx in sample_indices:
-                            sample_value = modifier.get("value", "")
-                            break
+    The source name is the pool's name and the pooled sample column lists its members (SN=). Any other column takes the
+    value its members share. When they differ, a sample property (characteristics or factor value) is "pooled", as the
+    SDRF specification asks, and a run field such as the label or data file is left empty for the pool's own value.
+    """
+    name = table_column.name.lower()
+    if "pooled sample" in name:
+        return pool.sdrf_value
+    if name == "source name":
+        return pool.pool_name
+    distinct = set(pool_member_values(pool, table_column))
+    if len(distinct) == 1:
+        return distinct.pop()
+    if distinct and name.startswith(SAMPLE_PROPERTY_PREFIXES):
+        return "pooled"
+    return ""
 
-            # Use default value if no modifier found
-            if sample_value is None:
-                sample_value = table_column.value or ""
 
-            if sample_value:
-                values.append(sample_value)
-    else:
-        # No modifiers, all samples use default value
-        if table_column.value:
-            return table_column.value
-
-    if not values:
-        # No values found - check column flags for appropriate default
-        if table_column.not_applicable:
-            return "not applicable"
-        elif table_column.not_available:
-            return "not available"
-        else:
-            return ""
-
-    # Find the most common value
-    value_counts = Counter(values)
-    most_common_value = value_counts.most_common(1)[0][0]
-
-    return most_common_value
+def create_pool_metadata_from_table_columns(pool):
+    """Give a pool one metadata column for each of its table's columns, valued by pool_column_value."""
+    pool.metadata_columns.clear()
+    for table_column in pool.metadata_table.columns.all():
+        pool.metadata_columns.add(
+            MetadataColumn.objects.create(
+                name=table_column.name,
+                type=table_column.type,
+                value=pool_column_value(pool, table_column),
+                mandatory=table_column.mandatory,
+                hidden=table_column.hidden,
+                not_applicable=table_column.not_applicable,
+                not_available=table_column.not_available,
+            )
+        )
 
 
 def get_all_default_schema_names() -> List[str]:
@@ -824,10 +777,6 @@ def compile_sdrf_columns_from_schemas(
     schema_names: list[str] = None, schema_ids: list[int] = None, schema_dir: str = None
 ) -> dict[str, list[str]]:
     """Compile SDRF column definitions from schemas."""
-    import os
-    import pickle
-    import shutil
-    import tempfile
 
     if schema_names and schema_ids:
         raise ValueError("Only one of schema_names or schema_ids should be provided, not both.")
@@ -1002,12 +951,11 @@ def update_pooled_sample_column_for_table(metadata_table):
     if not pooled_column:
         return
 
-    # Initialize all samples as "not pooled"
+    stored = sample_modifier_values(pooled_column.modifiers)
     pooled_sample_status = {}
     sample_count = metadata_table.sample_count
-
     for i in range(1, sample_count + 1):
-        pooled_sample_status[i] = "not pooled"
+        pooled_sample_status[i] = "pooled" if stored.get(i, pooled_column.value) == "pooled" else "not pooled"
 
     # Update status based on current pool configurations
     for pool in metadata_table.sample_pools.all():

@@ -19,7 +19,11 @@ from sdrf_pipelines.sdrf.sdrf import SDRFMetadata
 
 from ccv.models import FavouriteMetadataOption, MetadataColumn, MetadataTableTemplate, SamplePool, Schema
 from ccv.signals import sync_hidden_property_to_pool_columns, update_pooled_sample_columns_on_pool_save
-from ccv.utils import parse_sn_source_names, update_pooled_sample_column_for_table
+from ccv.utils import (  # noqa: F401
+    create_pool_metadata_from_table_columns,
+    parse_sn_source_names,
+    update_pooled_sample_column_for_table,
+)
 
 _FAVOURITE_PATTERN = re.compile(r"^\[(\d+)\] (.+?)\[\*+\]$")
 
@@ -402,135 +406,6 @@ def _calculate_most_common_value_for_column(data_rows, pooled_sample_indices, co
     return most_common_value
 
 
-def create_pool_metadata_from_table_columns(pool):
-    """
-    Create metadata columns for a pool based on parent table columns with intelligent value derivation.
-
-    Example:
-        >>> # Creates pool with HEp-3 cell line data from fixtures
-        >>> pool = SamplePool.objects.create(
-        ...     pool_name='D-HEp3 Pool',
-        ...     pooled_only_samples=[1, 2],
-        ...     metadata_table=table,
-        ...     sdrf_value='SN=D-HEp3 #1;SN=D-HEp3 #2'
-        ... )
-        >>> create_pool_metadata_from_table_columns(pool)
-        >>> pool.metadata_columns.filter(name__icontains='organism').first().value
-        'homo sapiens'
-
-    Args:
-        pool: SamplePool instance to create metadata columns for
-    """
-    table_columns = list(pool.metadata_table.columns.all())
-    pool.metadata_columns.clear()
-
-    for table_column in table_columns:
-        if "pooled sample" in table_column.name.lower():
-            pool_metadata_column = MetadataColumn.objects.create(
-                name=table_column.name,
-                type=table_column.type,
-                value=pool.sdrf_value,
-                mandatory=table_column.mandatory,
-                hidden=table_column.hidden,
-                not_applicable=table_column.not_applicable,
-                not_available=table_column.not_available,
-            )
-        elif "source name" in table_column.name.lower():
-            pool_metadata_column = MetadataColumn.objects.create(
-                name=table_column.name,
-                type=table_column.type,
-                value=pool.pool_name,
-                mandatory=table_column.mandatory,
-                hidden=table_column.hidden,
-                not_applicable=table_column.not_applicable,
-                not_available=table_column.not_available,
-            )
-        else:
-            pool_value = _calculate_most_common_value_for_pool_column(pool, table_column)
-            pool_metadata_column = MetadataColumn.objects.create(
-                name=table_column.name,
-                type=table_column.type,
-                value=pool_value,
-                mandatory=table_column.mandatory,
-                hidden=table_column.hidden,
-                not_applicable=table_column.not_applicable,
-                not_available=table_column.not_available,
-            )
-
-        pool.metadata_columns.add(pool_metadata_column)
-
-
-def _calculate_most_common_value_for_pool_column(pool, table_column):
-    """
-    Calculate the most common value for a column among pool samples with modifier support.
-
-    Example:
-        >>> # Pool with HEp-3 samples having organism-specific modifiers
-        >>> pool = SamplePool(pooled_only_samples=[1, 2, 3])
-        >>> column = MetadataColumn(
-        ...     value='homo sapiens',
-        ...     modifiers=[
-        ...         {'samples': '1-2', 'value': 'NT=HEp-3 cell;AC=BTO:0005139'}
-        ...     ]
-        ... )
-        >>> result = _calculate_most_common_value_for_pool_column(pool, column)
-        >>> result
-        'NT=HEp-3 cell;AC=BTO:0005139'
-
-    Args:
-        pool: SamplePool instance with sample indices
-        table_column: MetadataColumn to analyze for values and modifiers
-
-    Returns:
-        Most common value among pool samples considering modifiers
-    """
-    pooled_sample_indices = pool.pooled_only_samples + pool.pooled_and_independent_samples
-    values = []
-
-    if table_column.modifiers and isinstance(table_column.modifiers, list):
-        for sample_idx in pooled_sample_indices:
-            sample_value = None
-
-            for modifier in table_column.modifiers:
-                if isinstance(modifier, dict):
-                    sample_range = modifier.get("samples", "")
-                    if sample_range:
-                        sample_indices = []
-                        for part in sample_range.split(","):
-                            part = part.strip()
-                            if "-" in part:
-                                start, end = part.split("-")
-                                sample_indices.extend(range(int(start), int(end) + 1))
-                            else:
-                                sample_indices.append(int(part))
-
-                        if sample_idx in sample_indices:
-                            sample_value = modifier.get("value", "")
-                            break
-
-            if sample_value is None:
-                sample_value = table_column.value or ""
-
-            if sample_value:
-                values.append(sample_value)
-    else:
-        if table_column.value:
-            return table_column.value
-
-    if not values:
-        if table_column.not_applicable:
-            return "not applicable"
-        elif table_column.not_available:
-            return "not available"
-        else:
-            return ""
-
-    value_counts = Counter(values)
-    most_common_value = value_counts.most_common(1)[0][0]
-
-    return most_common_value
-
-
 def _create_pool_metadata_from_import(pool, pool_data, metadata_columns):
     """
     Create metadata for a pool from import data with intelligent value derivation.
@@ -737,7 +612,6 @@ def import_sdrf_data(
 
         # Check for pooled sample column and identify pool data
         pooled_column_index = None
-        pooled_rows = []
         sn_rows = []
 
         for i, header in enumerate(headers):
@@ -753,8 +627,6 @@ def import_sdrf_data(
                     pooled_value = row[pooled_column_index].strip()
                     if pooled_value.startswith("SN="):
                         sn_rows.append(row_index)
-                    elif pooled_value.lower() == "pooled":
-                        pooled_rows.append(row_index)
 
         if not metadata_table.can_edit(user):
             raise PermissionError("Permission denied: cannot edit this metadata table")
@@ -986,32 +858,6 @@ def import_sdrf_data(
                                 }
                             )
 
-            elif pooled_rows:
-                pools_by_name: dict[str, dict] = {}
-                for row_index in pooled_rows:
-                    pool_name = "Pool 1"
-                    if (
-                        source_name_column_index is not None
-                        and row_index < len(data_rows)
-                        and source_name_column_index < len(data_rows[row_index])
-                    ):
-                        sn = data_rows[row_index][source_name_column_index].strip()
-                        if sn:
-                            pool_name = sn
-                    if pool_name not in pools_by_name:
-                        pools_by_name[pool_name] = {
-                            "pool_name": pool_name,
-                            "pooled_only_samples": [],
-                            "pooled_and_independent_samples": [],
-                            "is_reference": False,
-                            "metadata_row": data_rows[row_index],
-                            "sdrf_value": "pooled",
-                            "all_data_rows": data_rows,
-                        }
-                    pools_by_name[pool_name]["pooled_only_samples"].append(row_index + 1)
-
-                import_pools_data.extend(pools_by_name.values())
-
             # Deduplicate import_pools_data by pool_name (same pool appears once per fraction)
             seen_pool_names: dict[str, dict] = {}
             for pool_data in import_pools_data:
@@ -1159,7 +1005,6 @@ def import_sdrf_data_bulk(
         data_rows = [line.split("\t") for line in lines[1:]]
 
         pooled_column_index = None
-        pooled_rows = []
         sn_rows = []
 
         for i, header in enumerate(headers):
@@ -1174,8 +1019,6 @@ def import_sdrf_data_bulk(
                     pooled_value = row[pooled_column_index].strip()
                     if pooled_value.startswith("SN="):
                         sn_rows.append(row_index)
-                    elif pooled_value.lower() == "pooled":
-                        pooled_rows.append(row_index)
 
         if not metadata_table.can_edit(user):
             raise PermissionError("Permission denied: cannot edit this metadata table")
@@ -1388,32 +1231,6 @@ def import_sdrf_data_bulk(
                                     "all_data_rows": data_rows,
                                 }
                             )
-
-            elif pooled_rows:
-                pools_by_name: dict[str, dict] = {}
-                for row_index in pooled_rows:
-                    pool_name = "Pool 1"
-                    if (
-                        source_name_column_index is not None
-                        and row_index < len(data_rows)
-                        and source_name_column_index < len(data_rows[row_index])
-                    ):
-                        sn = data_rows[row_index][source_name_column_index].strip()
-                        if sn:
-                            pool_name = sn
-                    if pool_name not in pools_by_name:
-                        pools_by_name[pool_name] = {
-                            "pool_name": pool_name,
-                            "pooled_only_samples": [],
-                            "pooled_and_independent_samples": [],
-                            "is_reference": False,
-                            "metadata_row": data_rows[row_index],
-                            "sdrf_value": "pooled",
-                            "all_data_rows": data_rows,
-                        }
-                    pools_by_name[pool_name]["pooled_only_samples"].append(row_index + 1)
-
-                import_pools_data.extend(pools_by_name.values())
 
             seen_pool_names: dict[str, dict] = {}
             for pool_data in import_pools_data:
