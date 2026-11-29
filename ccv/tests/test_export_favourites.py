@@ -92,16 +92,7 @@ class ExcelExportFavouritesTest(TestCase):
                 b"".join(response.streaming_content if hasattr(response, "streaming_content") else [response.content])
             )
         )
-        ws = wb["main"]
-        options_by_col = {}
-        for dv in ws.data_validations.dataValidation:
-            if dv.type == "list" and dv.formula1:
-                raw = dv.formula1.strip('"')
-                options = [o.strip() for o in raw.split(",")]
-                for cell_range in dv.sqref.ranges:
-                    col = cell_range.min_col
-                    options_by_col[col] = options
-        return options_by_col
+        return _get_dropdowns_from_wb(wb)
 
     def test_favourite_options_appear_in_dropdown(self):
         """Homo sapiens and mus musculus favourites must appear in the organism dropdown."""
@@ -141,12 +132,13 @@ class ExcelExportFavouritesTest(TestCase):
 
 
 def _get_dropdowns_from_wb(wb):
+    """Each main sheet column's dropdown choices, read from the range on the options sheet the dropdown refers to."""
     ws = wb["main"]
     options_by_col = {}
     for dv in ws.data_validations.dataValidation:
         if dv.type == "list" and dv.formula1:
-            raw = dv.formula1.strip('"')
-            options = [o.strip() for o in raw.split(",")]
+            sheet, cells = dv.formula1.split("!")
+            options = [str(row[0].value) for row in wb[sheet][cells.replace("$", "")]]
             for cell_range in dv.sqref.ranges:
                 col = cell_range.min_col
                 options_by_col[col] = options

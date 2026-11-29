@@ -12,6 +12,7 @@ import traceback
 import zipfile
 from typing import Any, Dict, List, Optional
 
+from django.apps import apps
 from django.utils import timezone
 
 from openpyxl import Workbook
@@ -19,6 +20,7 @@ from openpyxl.styles import Alignment, Border, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
+from ccc.models import LabGroup
 from ccv.models import FavouriteMetadataOption, MetadataColumn, MetadataTable, SamplePool
 from ccv.utils import sort_metadata, sort_pool_metadata
 from ccv.utils import validate_sdrf as validate_sdrf_data
@@ -64,6 +66,80 @@ def _without_pooled_only_rows(result_data: List[List[str]], metadata_table) -> L
     dropped = pooled_only - independent
     sample_count = metadata_table.sample_count
     return [row for index, row in enumerate(result_data) if not (1 <= index <= sample_count and index in dropped)]
+
+
+OPTIONS_SHEET = "options"
+
+
+def favourite_lab_group_ids(user):
+    """
+    The lab groups whose favourites a user may use: those they are part of, and those processing their instrument jobs.
+    """
+    groups = set(LabGroup.get_accessible_group_ids(user))
+    try:
+        instrument_job = apps.get_model("ccm", "InstrumentJob")
+    except LookupError:
+        return groups
+    groups.update(
+        instrument_job.objects.filter(user=user, lab_group__isnull=False).values_list("lab_group_id", flat=True)
+    )
+    return groups
+
+
+def lab_group_favourites(user, lab_group_ids, name_regex):
+    """
+    The favourites of the lab groups whose favourites the user may use, with matching names: all of them for an empty
+    list of ids, or those of the given groups.
+    """
+    groups = favourite_lab_group_ids(user)
+    if lab_group_ids:
+        groups &= {int(group_id) for group_id in lab_group_ids}
+    return FavouriteMetadataOption.objects.filter(lab_group_id__in=groups, name__iregex=name_regex)
+
+
+def excel_favourites(user, column_names, lab_group_ids=None):
+    """
+    The dropdown choices each column offers from favourites, keyed by the column's inner name, as "[id] display" with
+    [*] for the user's own, [**] for a lab group's and [***] for global ones. A value is offered once, at its most
+    personal level. Lab group favourites are offered only when lab_group_ids is given.
+    """
+    variants = {_inner_name(name) for name in column_names} | {name.lower() for name in column_names}
+    if not variants:
+        return {}
+    name_regex = r"^(" + "|".join(re.escape(name) for name in variants) + ")$"
+    levels = [
+        (
+            FavouriteMetadataOption.objects.filter(
+                user=user, lab_group__isnull=True, is_global=False, name__iregex=name_regex
+            ),
+            "[*]",
+        ),
+        (
+            lab_group_favourites(user, lab_group_ids, name_regex)
+            if lab_group_ids is not None
+            else FavouriteMetadataOption.objects.none(),
+            "[**]",
+        ),
+        (FavouriteMetadataOption.objects.filter(is_global=True, name__iregex=name_regex), "[***]"),
+    ]
+    favourites = {}
+    offered = set()
+    for queryset, mark in levels:
+        for favourite in queryset.order_by("id"):
+            key = _inner_name(favourite.name)
+            if (key, favourite.value) in offered:
+                continue
+            offered.add((key, favourite.value))
+            favourites.setdefault(key, []).append(f"[{favourite.id}] {favourite.display_value}{mark}")
+    return favourites
+
+
+def _inner_name(name):
+    """A column name without its SDRF prefix, lower case: "organism" for "characteristics[organism]"."""
+    name = name.lower()
+    if "[" in name and name.endswith("]"):
+        return name.split("[", 1)[1][:-1]
+    return name
 
 
 def export_sdrf_data(
@@ -515,20 +591,35 @@ def _add_dropdown_validation(
         if name.lower() in favourites:
             option_list.extend(favourites[name.lower()])
 
-        # Add validation
-        if option_list:
-            # Ensure "not applicable" and "not available" stay lowercase
-            processed_options = []
-            for option in option_list:
-                if option.lower() in ["not applicable", "not available"]:
-                    processed_options.append(option.lower())
-                else:
-                    processed_options.append(option)
-
-            dv = DataValidation(type="list", formula1=f'"{",".join(processed_options)}"', showDropDown=False)
+        choices = list(
+            dict.fromkeys(
+                option.lower() if option.lower() in ("not applicable", "not available") else option
+                for option in option_list
+            )
+        )
+        if choices:
+            dv = DataValidation(type="list", formula1=_choices_range(worksheet.parent, choices), showDropDown=False)
             col_letter = get_column_letter(i + 1)
             worksheet.add_data_validation(dv)
             dv.add(f"{col_letter}2:{col_letter}{row_count + 1}")
+
+
+def _choices_range(workbook, choices: List[str]) -> str:
+    """
+    Write a dropdown's choices into a new column of the workbook's hidden "options" sheet, one per cell, and return
+    the range a list validation refers to.
+    """
+    if OPTIONS_SHEET in workbook.sheetnames:
+        sheet = workbook[OPTIONS_SHEET]
+        column = sheet.max_column + 1
+    else:
+        sheet = workbook.create_sheet(title=OPTIONS_SHEET)
+        sheet.sheet_state = "veryHidden"
+        column = 1
+    for row, choice in enumerate(choices, start=1):
+        sheet.cell(row=row, column=column, value=choice)
+    letter = get_column_letter(column)
+    return f"{OPTIONS_SHEET}!${letter}$1:${letter}${len(choices)}"
 
 
 def export_excel_template_data(
@@ -566,73 +657,7 @@ def export_excel_template_data(
     # Get pools
     pools = list(metadata_table.sample_pools.all()) if include_pools else []
 
-    # Get favourites for each metadata column based on column names
-    favourites = {}
-
-    def _inner_name(raw: str) -> str:
-        """Return the inner column name, stripping any SDRF type prefix.
-
-        Handles both 'characteristics[organism]' → 'organism' and plain 'organism'.
-        """
-        raw = raw.lower()
-        if "[" in raw and raw.endswith("]"):
-            return raw.split("[", 1)[1][:-1]
-        return raw
-
-    inner_column_names = set(_inner_name(column.name) for column in metadata_columns)
-
-    # FavouriteMetadataOption.name may be stored as either the inner name ('organism')
-    # or the full SDRF name ('characteristics[organism]') depending on which UI path
-    # created it. Include both forms in the regex so we match either storage format.
-    all_name_variants = inner_column_names | {column.name.lower() for column in metadata_columns}
-
-    def _fav_key(name: str) -> str:
-        return _inner_name(name)
-
-    def _build_regex(names):
-        return r"^(" + "|".join(re.escape(n) for n in names) + ")$"
-
-    if inner_column_names:
-        # User-specific favourites
-        user_favourites = FavouriteMetadataOption.objects.filter(
-            user=user,
-            lab_group__isnull=True,
-            name__iregex=_build_regex(all_name_variants),
-        )
-        for fav in user_favourites:
-            key = _fav_key(fav.name)
-            if key not in favourites:
-                favourites[key] = []
-            favourites[key].append(f"[{fav.id}] {fav.display_value}[*]")
-
-        if lab_group_ids is not None:
-            if lab_group_ids == []:
-                lab_favourites = FavouriteMetadataOption.objects.filter(
-                    lab_group__isnull=False,
-                    name__iregex=_build_regex(all_name_variants),
-                )
-            else:
-                lab_favourites = FavouriteMetadataOption.objects.filter(
-                    lab_group_id__in=lab_group_ids,
-                    name__iregex=_build_regex(all_name_variants),
-                )
-
-            for fav in lab_favourites:
-                key = _fav_key(fav.name)
-                if key not in favourites:
-                    favourites[key] = []
-                favourites[key].append(f"[{fav.id}] {fav.display_value}[**]")
-                if key in ("tissue", "organism part"):
-                    favourites[key].append("not applicable")
-
-        global_favourites = FavouriteMetadataOption.objects.filter(
-            is_global=True, name__iregex=_build_regex(all_name_variants)
-        )
-        for fav in global_favourites:
-            key = _fav_key(fav.name)
-            if key not in favourites:
-                favourites[key] = []
-            favourites[key].append(f"[{fav.id}] {fav.display_value}[***]")
+    favourites = excel_favourites(user, [column.name for column in metadata_columns], lab_group_ids)
 
     # Create Excel workbook using existing utility
     try:

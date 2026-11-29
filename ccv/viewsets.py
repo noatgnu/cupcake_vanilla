@@ -4,7 +4,6 @@ Django REST Framework ViewSets for CUPCAKE Vanilla metadata management.
 
 import io
 import json
-import re
 import tempfile
 import uuid
 from pathlib import Path
@@ -20,10 +19,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from django_filters.views import FilterMixin
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, PolymorphicProxySerializer, extend_schema, extend_schema_view
-from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Border, PatternFill, Side
-from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl import load_workbook
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -243,7 +239,7 @@ from .serializers import (
     VocabularyTermSerializer,
     VocabularyUpdateSerializer,
 )
-from .tasks.export_utils import export_sdrf_data
+from .tasks.export_utils import export_excel_template_data, export_sdrf_data, favourite_lab_group_ids
 from .tasks.import_utils import (
     apply_column_override,
     compute_column_override_diff,
@@ -260,7 +256,6 @@ from .utils import (
     create_pool_metadata_from_table_columns,
     detect_ontology_type,
     sort_metadata,
-    sort_pool_metadata,
     update_pooled_sample_column_for_table,
     validate_sdrf,
 )
@@ -3482,7 +3477,13 @@ class MetadataTableTemplateViewSet(FilterMixin, viewsets.ModelViewSet):
 
 
 class FavouriteMetadataOptionViewSet(FilterMixin, viewsets.ModelViewSet):
-    """ViewSet for managing FavouriteMetadataOption objects."""
+    """
+    ViewSet for managing FavouriteMetadataOption objects.
+
+    Personal favourites belong to and are seen by their owner. Lab group favourites are seen by those who may use the
+    group's favourites and changed by those part of the group. Global favourites are seen by everyone and changed by
+    staff. Staff see every favourite.
+    """
 
     queryset = FavouriteMetadataOption.objects.all()
     serializer_class = FavouriteMetadataOptionSerializer
@@ -3491,8 +3492,15 @@ class FavouriteMetadataOptionViewSet(FilterMixin, viewsets.ModelViewSet):
     filterset_fields = ["is_global", "user", "lab_group"]
 
     def get_queryset(self):
-        """Filter queryset based on query parameters."""
+        """The favourites the user may see, filtered by the query parameters."""
         queryset = super().get_queryset()
+        user = self.request.user
+        if not (user.is_staff or user.is_superuser):
+            queryset = queryset.filter(
+                Q(is_global=True)
+                | Q(user=user, lab_group__isnull=True, is_global=False)
+                | Q(lab_group_id__in=favourite_lab_group_ids(user))
+            )
 
         # Filter by user
         user_id = self.request.query_params.get("user_id")
@@ -3520,6 +3528,39 @@ class FavouriteMetadataOptionViewSet(FilterMixin, viewsets.ModelViewSet):
             queryset = queryset.filter(type__icontains=metadata_type)
 
         return queryset.order_by("name", "type")
+
+    def check_may_change(self, is_global, lab_group_id):
+        """Refuse a global favourite to non-staff, and a lab group's favourite to those not part of the group."""
+        user = self.request.user
+        if user.is_staff or user.is_superuser:
+            return
+        if is_global:
+            raise PermissionDenied("Only staff can manage global favourites.")
+        if lab_group_id and lab_group_id not in LabGroup.get_accessible_group_ids(user):
+            raise PermissionDenied("You can only manage favourites of lab groups you are part of.")
+
+    def scoped_save(self, serializer):
+        is_global = serializer.validated_data.get("is_global", getattr(serializer.instance, "is_global", False))
+        lab_group = serializer.validated_data.get("lab_group", getattr(serializer.instance, "lab_group", None))
+        self.check_may_change(is_global, lab_group.id if lab_group else None)
+        if not is_global and lab_group is None:
+            serializer.save(user=self.request.user)
+        else:
+            serializer.save()
+
+    def perform_create(self, serializer):
+        """Save a favourite within the scopes the user may manage; a personal one always belongs to its creator."""
+        self.scoped_save(serializer)
+
+    def perform_update(self, serializer):
+        """Change a favourite the user may manage, into a scope they may manage."""
+        self.check_may_change(serializer.instance.is_global, serializer.instance.lab_group_id)
+        self.scoped_save(serializer)
+
+    def perform_destroy(self, instance):
+        """Delete a favourite the user may manage."""
+        self.check_may_change(instance.is_global, instance.lab_group_id)
+        instance.delete()
 
 
 class MetadataManagementViewSet(viewsets.GenericViewSet):
@@ -3566,356 +3607,14 @@ class MetadataManagementViewSet(viewsets.GenericViewSet):
             async_view = AsyncExportViewSet()
             return async_view.excel_template(request)
 
-        if data.get("metadata_column_ids"):
-            metadata_columns = list(
-                metadata_table.columns.filter(id__in=data["metadata_column_ids"]).select_related("template")
-            )
-        else:
-            metadata_columns = list(metadata_table.columns.all().select_related("template"))
-
-        # Separate main and hidden metadata (original CUPCAKE logic)
-        main_metadata = [m for m in metadata_columns if not m.hidden]
-        hidden_metadata = [m for m in metadata_columns if m.hidden]
-
-        # Sort metadata and get structured output (original CUPCAKE approach)
-        result_main, id_map_main = sort_metadata(main_metadata, metadata_table.sample_count, metadata_table)
-        result_hidden = []
-        id_map_hidden = {}
-        if hidden_metadata:
-            result_hidden, id_map_hidden = sort_metadata(hidden_metadata, metadata_table.sample_count, metadata_table)
-
-        # Get pools and prepare pool data (original CUPCAKE logic)
-        pools = list(metadata_table.sample_pools.all())
-        has_pools = len(pools) > 0
-        pool_id_map_main, pool_id_map_hidden = {}, {}
-
-        if has_pools and data.get("include_pools", True):
-            # Note: Pools in ccv don't have separate metadata like original CUPCAKE
-            # We'll use the same metadata structure but organize by pool
-            pass
-
-        # Get favourites for each metadata column based on column names
-        favourites = {}
-
-        def _inner_name(raw: str) -> str:
-            raw = raw.lower()
-            if "[" in raw and raw.endswith("]"):
-                return raw.split("[", 1)[1][:-1]
-            return raw
-
-        def _fav_key(name: str) -> str:
-            return _inner_name(name)
-
-        def _build_regex(names):
-            return r"^(" + "|".join(re.escape(n) for n in names) + ")$"
-
-        inner_column_names = set(_inner_name(column.name) for column in metadata_columns)
-
-        if not inner_column_names:
-            return Response({"error": "No metadata columns found"}, status=400)
-
-        all_name_variants = inner_column_names | {column.name.lower() for column in metadata_columns}
-
-        # User-specific favourites
-        user_favourites = FavouriteMetadataOption.objects.filter(
-            user=request.user,
-            lab_group__isnull=True,
-            name__iregex=_build_regex(all_name_variants),
+        result = export_excel_template_data(
+            metadata_table,
+            request.user,
+            metadata_column_ids=data.get("metadata_column_ids"),
+            include_pools=data.get("include_pools", True),
+            lab_group_ids=data.get("lab_group_ids"),
         )
-        for fav in user_favourites:
-            key = _fav_key(fav.name)
-            if key not in favourites:
-                favourites[key] = []
-            favourites[key].append(f"[{fav.id}] {fav.display_value}[*]")
-
-        # Lab group favourites
-        lab_group_ids = data.get("lab_group_ids")
-        if lab_group_ids is not None:  # Check for None vs empty list
-            if lab_group_ids == []:
-                # Empty list means "all lab groups"
-                lab_favourites = FavouriteMetadataOption.objects.filter(
-                    lab_group__isnull=False,
-                    name__iregex=_build_regex(all_name_variants),
-                )
-            else:
-                # Specific lab group IDs
-                lab_favourites = FavouriteMetadataOption.objects.filter(
-                    lab_group_id__in=lab_group_ids,
-                    name__iregex=_build_regex(all_name_variants),
-                )
-
-            for fav in lab_favourites:
-                key = _fav_key(fav.name)
-                if key not in favourites:
-                    favourites[key] = []
-                favourites[key].append(f"[{fav.id}] {fav.display_value}[**]")
-                if key in ("tissue", "organism part"):
-                    favourites[key].append("not applicable")
-
-        # Global recommendations
-        global_favourites = FavouriteMetadataOption.objects.filter(
-            is_global=True, name__iregex=_build_regex(inner_column_names)
-        )
-        for fav in global_favourites:
-            key = _fav_key(fav.name)
-            if key not in favourites:
-                favourites[key] = []
-            favourites[key].append(f"[{fav.id}] {fav.display_value}[***]")
-
-        # Create Excel workbook with multiple sheets (original CUPCAKE structure)
-        wb = Workbook()
-        main_ws = wb.active
-        main_ws.title = "main"
-        hidden_ws = wb.create_sheet(title="hidden")
-        id_metadata_column_map_ws = wb.create_sheet(title="id_metadata_column_map")
-
-        # Create pool sheets if pools exist
-        pool_id_metadata_column_map_ws = None
-        pool_object_map_ws = None
-
-        if has_pools and data.get("include_pools", True):
-            # Create pool worksheets with actual pool data
-            pool_main_ws = wb.create_sheet(title="pool_main")
-            pool_hidden_ws = wb.create_sheet(title="pool_hidden")
-            pool_id_metadata_column_map_ws = wb.create_sheet(title="pool_id_metadata_column_map")
-            pool_object_map_ws = wb.create_sheet(title="pool_object_map")
-
-        # Fill ID metadata column mapping (original CUPCAKE format)
-        id_metadata_column_map_ws.append(["id", "column", "name", "type", "hidden"])
-        for k, v in id_map_main.items():
-            id_metadata_column_map_ws.append([k, v["column"], v["name"], v["type"], v["hidden"]])
-        for k, v in id_map_hidden.items():
-            id_metadata_column_map_ws.append([k, v["column"], v["name"], v["type"], v["hidden"]])
-
-        # Fill pool data and mapping if pools exist
-        if has_pools and data.get("include_pools", True) and pool_id_metadata_column_map_ws:
-            # Get pool metadata columns
-            pool_main_metadata = [m for m in metadata_columns if not m.hidden]
-            pool_hidden_metadata = [m for m in metadata_columns if m.hidden]
-
-            # Generate pool data using sort_pool_metadata utility
-            result_pool_main, pool_id_map_main = sort_pool_metadata(pool_main_metadata, pools)
-            result_pool_hidden, pool_id_map_hidden = (
-                sort_pool_metadata(pool_hidden_metadata, pools) if pool_hidden_metadata else ([], {})
-            )
-
-            # Fill pool_main sheet
-            for row_data in result_pool_main:
-                pool_main_ws.append(row_data)
-
-            # Fill pool_hidden sheet if there's hidden data
-            if result_pool_hidden:
-                for row_data in result_pool_hidden:
-                    pool_hidden_ws.append(row_data)
-
-            # Fill pool ID metadata column mapping
-            pool_id_metadata_column_map_ws.append(["id", "column", "name", "type", "hidden"])
-            for k, v in pool_id_map_main.items():
-                pool_id_metadata_column_map_ws.append([k, v["column"], v["name"], v["type"], v["hidden"]])
-            for k, v in pool_id_map_hidden.items():
-                pool_id_metadata_column_map_ws.append([k, v["column"], v["name"], v["type"], v["hidden"]])
-
-            # Fill pool object mapping sheet
-            pool_object_map_ws.append(
-                [
-                    "pool_name",
-                    "pooled_only_samples",
-                    "pooled_and_independent_samples",
-                    "is_reference",
-                    "sdrf_value",
-                ]
-            )
-            for pool in pools:
-                pool_object_map_ws.append(
-                    [
-                        pool.pool_name,
-                        (json.dumps(pool.pooled_only_samples) if pool.pooled_only_samples else "[]"),
-                        (
-                            json.dumps(pool.pooled_and_independent_samples)
-                            if pool.pooled_and_independent_samples
-                            else "[]"
-                        ),
-                        pool.is_reference,
-                        pool.sdrf_value or "",
-                    ]
-                )
-
-        # Excel styling (original CUPCAKE formatting)
-        fill = PatternFill(start_color="FFFF99", end_color="FFFF99", fill_type="solid")
-        thin_border = Border(
-            left=Side(style="thin"),
-            right=Side(style="thin"),
-            top=Side(style="thin"),
-            bottom=Side(style="thin"),
-        )
-
-        # Populate main worksheet (original CUPCAKE logic)
-        if result_main and len(result_main) > 0:
-            main_ws.append(result_main[0])
-            main_work_area = f"A1:{get_column_letter(len(result_main[0]))}{metadata_table.sample_count + 1}"
-
-            for row in result_main[1:]:
-                main_ws.append(row)
-        else:
-            # Add placeholder data if no metadata columns exist
-            main_ws.append(["No metadata columns"])
-            main_work_area = "A1:A1"
-
-        # Apply styling to main worksheet
-        for row in main_ws[main_work_area]:
-            for cell in row:
-                cell.fill = fill
-                cell.border = thin_border
-
-        # Auto-adjust column widths for main worksheet
-        for col in main_ws.columns:
-            max_length = 0
-            column = col[0].column_letter
-            for cell in col:
-                try:
-                    if len(str(cell.value)) > max_length:
-                        max_length = len(cell.value)
-                except (TypeError, AttributeError):
-                    pass
-            adjusted_width = max_length + 2
-            main_ws.column_dimensions[column].width = adjusted_width
-
-        # Add informational notes (original CUPCAKE notes)
-        if result_main and len(result_main) > 0:
-            note_texts = [
-                "Note: Cells that are empty will automatically be filled with 'not applicable' or "
-                "'not available' depending on the column when submitted.",
-                "[ID] Format: [favorite_option_id] display_value[source_marker]",
-                "[*] User-specific favourite options.",
-                "[**] Lab group-recommended options.",
-                "[***] Global recommendations.",
-            ]
-
-            start_row = metadata_table.sample_count + 2
-            for i, note_text in enumerate(note_texts):
-                main_ws.merge_cells(
-                    start_row=start_row + i,
-                    start_column=1,
-                    end_row=start_row + i,
-                    end_column=len(result_main[0]),
-                )
-                note_cell = main_ws.cell(row=start_row + i, column=1)
-                note_cell.value = note_text
-                note_cell.alignment = Alignment(horizontal="left", vertical="center")
-
-        # Populate hidden worksheet (original CUPCAKE logic)
-        if result_hidden and len(result_hidden) > 0:
-            hidden_work_area = f"A1:{get_column_letter(len(result_hidden[0]))}{metadata_table.sample_count + 1}"
-            hidden_ws.append(result_hidden[0])
-            for row in result_hidden[1:]:
-                hidden_ws.append(row)
-        else:
-            # Add placeholder data if no hidden columns exist
-            hidden_ws.append(["No hidden columns"])
-            hidden_work_area = "A1:A1"
-
-        # Apply styling to hidden worksheet
-        for row in hidden_ws[hidden_work_area]:
-            for cell in row:
-                cell.fill = fill
-                cell.border = thin_border
-
-        # Auto-adjust column widths for hidden worksheet
-        for col in hidden_ws.columns:
-            max_length = 0
-            column = col[0].column_letter
-            for cell in col:
-                try:
-                    if len(str(cell.value)) > max_length:
-                        max_length = len(cell.value)
-                except (TypeError, AttributeError):
-                    pass
-            adjusted_width = max_length + 2
-            hidden_ws.column_dimensions[column].width = adjusted_width
-
-        def _col_inner(col_name: str) -> str:
-            low = col_name.lower()
-            if "[" in low and low.endswith("]"):
-                return low.split("[", 1)[1][:-1]
-            return low
-
-        def _resolve_dropdown_options(name: str, columns: list) -> list:
-            """Return the not_applicable/not_available prefix options for a column.
-
-            Reads from the linked template (schema-authoritative) when available,
-            falling back to the column's own flags for template-created columns.
-            """
-            col = next((c for c in columns if _col_inner(c.name) == _col_inner(name)), None)
-            not_applicable_allowed = False
-            not_available_allowed = False
-            if col:
-                tmpl = getattr(col, "template", None)
-                if tmpl is not None:
-                    not_applicable_allowed = tmpl.not_applicable
-                    not_available_allowed = tmpl.not_available
-                    for v in tmpl.possible_default_values or []:
-                        v_lower = v.lower() if isinstance(v, str) else ""
-                        if v_lower == "not applicable":
-                            not_applicable_allowed = True
-                        elif v_lower == "not available":
-                            not_available_allowed = True
-                else:
-                    not_applicable_allowed = col.not_applicable
-                    not_available_allowed = col.not_available
-            opts = []
-            if not_applicable_allowed:
-                opts.append("not applicable")
-            elif not_available_allowed:
-                opts.append("not available")
-            return opts
-
-        # Add data validation dropdowns for main worksheet (original CUPCAKE logic)
-        if result_main and len(result_main) > 0:
-            for i, header in enumerate(result_main[0]):
-                name = header
-                option_list = _resolve_dropdown_options(name, main_metadata)
-                fav_key = _col_inner(name)
-                if fav_key in favourites:
-                    option_list.extend(favourites[fav_key])
-
-                if option_list:
-                    dv = DataValidation(
-                        type="list",
-                        formula1=f'"{",".join(option_list)}"',
-                        showDropDown=False,
-                    )
-                    col_letter = get_column_letter(i + 1)
-                    main_ws.add_data_validation(dv)
-                    dv.add(f"{col_letter}2:{col_letter}{metadata_table.sample_count + 1}")
-
-        # Add data validation dropdowns for hidden worksheet (original CUPCAKE logic)
-        if result_hidden and len(result_hidden) > 0:
-            for i, header in enumerate(result_hidden[0]):
-                name = header
-                option_list = _resolve_dropdown_options(name, hidden_metadata)
-                fav_key = _col_inner(name)
-                if fav_key in favourites:
-                    option_list.extend(favourites[fav_key])
-
-                if option_list:
-                    dv = DataValidation(
-                        type="list",
-                        formula1=f'"{",".join(option_list)}"',
-                        showDropDown=False,
-                    )
-                    col_letter = get_column_letter(i + 1)
-                    hidden_ws.add_data_validation(dv)
-                    dv.add(f"{col_letter}2:{col_letter}{metadata_table.sample_count + 1}")
-
-        # Return Excel file as HTTP response
-        output = io.BytesIO()
-        wb.save(output)
-        output.seek(0)
-
-        response = HttpResponse(
-            content=output.read(),
-            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
+        response = HttpResponse(result["file_data"], content_type=result["content_type"])
         response["Content-Disposition"] = 'attachment; filename="metadata_template.xlsx"'
         return response
 
