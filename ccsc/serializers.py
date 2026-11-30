@@ -86,8 +86,10 @@ class BillableItemTypeSerializer(serializers.ModelSerializer):
     A billable item type: staff time, instrument time or reagent cost, with its billing unit.
     """
 
-    content_type_display = serializers.CharField(source="content_type.model", read_only=True, default=None)
-    app_label = serializers.CharField(source="content_type.app_label", read_only=True, default=None)
+    content_type_display = serializers.CharField(
+        source="content_type.model", read_only=True, default=None, allow_null=True
+    )
+    app_label = serializers.CharField(source="content_type.app_label", read_only=True, default=None, allow_null=True)
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
     default_billing_unit_display = serializers.CharField(source="get_default_billing_unit_display", read_only=True)
     active_prices_count = serializers.SerializerMethodField()

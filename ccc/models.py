@@ -1625,6 +1625,12 @@ class Annotation(AbstractResource):
             return f"{self.get_annotation_type_display()}: {preview}"
         return f"{self.get_annotation_type_display()}: [File]"
 
+    def save(self, *args, **kwargs):
+        """Save the annotation as a file resource when it was created without a resource type."""
+        if not self.resource_type:
+            self.resource_type = ResourceType.FILE
+        super().save(*args, **kwargs)
+
     def is_attached(self):
         """Whether the annotation is filed in a folder, or any resource, message or thread still uses it."""
         if self.folder_id:
