@@ -327,6 +327,58 @@ class MetadataTable(BaseMetadataTable):
         # Save the updated sample count
         self.save(update_fields=["sample_count"])
 
+    def remove_samples(self, sample_indices):
+        """
+        Remove the given samples, numbering the remaining ones in their current order, with their values, modifiers
+        and pools.
+
+        Args:
+            sample_indices (list[int]): The 1-based indices of the samples to remove.
+
+        Returns:
+            int: The new sample count.
+        """
+        removed = sorted(set(sample_indices))
+        if not removed:
+            raise ValueError("Choose at least one sample to remove")
+        if removed[0] < 1 or removed[-1] > self.sample_count:
+            raise ValueError(f"Sample indices must be between 1 and {self.sample_count}")
+        if len(removed) >= self.sample_count:
+            raise ValueError("At least one sample must remain")
+        kept = [index for index in range(1, self.sample_count + 1) if index not in removed]
+        numbering = {old: new for new, old in enumerate(kept, start=1)}
+        with transaction.atomic():
+            for column in self.columns.all():
+                if not column.modifiers:
+                    continue
+                modifiers = []
+                for modifier in column.modifiers:
+                    if not isinstance(modifier, dict) or "samples" not in modifier:
+                        modifiers.append(modifier)
+                        continue
+                    indices = [
+                        numbering[index]
+                        for index in column._parse_sample_indices_from_modifier_string(modifier["samples"])
+                        if index in numbering
+                    ]
+                    if indices:
+                        modifiers.append({**modifier, "samples": column._format_sample_indices_to_string(indices)})
+                if modifiers != column.modifiers:
+                    column.modifiers = modifiers
+                    column.save(update_fields=["modifiers"])
+            for pool in self.sample_pools.all():
+                pool.pooled_only_samples = [numbering[s] for s in pool.pooled_only_samples if s in numbering]
+                pool.pooled_and_independent_samples = [
+                    numbering[s] for s in pool.pooled_and_independent_samples if s in numbering
+                ]
+                if pool.pooled_only_samples or pool.pooled_and_independent_samples:
+                    pool.save(update_fields=["pooled_only_samples", "pooled_and_independent_samples"])
+                else:
+                    pool.delete()
+            self.sample_count = len(kept)
+            self.save(update_fields=["sample_count"])
+        return len(kept)
+
     def change_sample_index(self, old_index: int, new_index: int):
         """Changes a sample's row index number.
 

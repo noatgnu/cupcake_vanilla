@@ -218,9 +218,11 @@ from .serializers import (
     PluginTermsStoredSerializer,
     PluginVocabularySerializer,
     PSIMSOntologySerializer,
+    RemoveSamplesSerializer,
     SampleCountUpdateSerializer,
     SampleCountValidationSerializer,
     SamplePoolSerializer,
+    SamplesRemovedSerializer,
     SchemaColumnSerializer,
     SchemaSerializer,
     SpeciesSerializer,
@@ -1082,6 +1084,29 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
                 "cleanup_performed": new_sample_count < old_sample_count,
                 "validation_result": validation_result,
             }
+        )
+
+    @extend_schema(
+        tags=["metadata-tables"],
+        request=RemoveSamplesSerializer,
+        responses={200: SamplesRemovedSerializer, 400: ErrorOrFieldErrors, 403: ErrorSerializer},
+    )
+    @action(detail=True, methods=["post"])
+    def remove_samples(self, request, pk=None):
+        """Remove the chosen samples from the table, numbering the remaining ones in their current order."""
+        metadata_table = self.get_object()
+        if not metadata_table.can_edit(request.user):
+            raise PermissionDenied("You don't have permission to edit this metadata table")
+        serializer = RemoveSamplesSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        removed = sorted(set(serializer.validated_data["sample_indices"]))
+        old_sample_count = metadata_table.sample_count
+        try:
+            new_sample_count = metadata_table.remove_samples(removed)
+        except ValueError as error:
+            return Response({"error": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {"old_sample_count": old_sample_count, "new_sample_count": new_sample_count, "removed": removed}
         )
 
     @extend_schema(

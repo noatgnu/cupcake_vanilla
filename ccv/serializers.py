@@ -1498,6 +1498,22 @@ class SampleCountUpdateSerializer(serializers.Serializer):
     )
 
 
+class RemoveSamplesSerializer(serializers.Serializer):
+    """The samples to remove from a metadata table."""
+
+    sample_indices = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), allow_empty=False, help_text="1-based indices of the samples"
+    )
+
+
+class SamplesRemovedSerializer(serializers.Serializer):
+    """The sample count of a metadata table before and after samples were removed."""
+
+    old_sample_count = serializers.IntegerField()
+    new_sample_count = serializers.IntegerField()
+    removed = serializers.ListField(child=serializers.IntegerField())
+
+
 class ExcelLaunchCreateSerializer(serializers.Serializer):
     """Serializer for creating an Excel launch code."""
 
