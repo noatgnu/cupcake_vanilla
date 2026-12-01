@@ -53,7 +53,7 @@ class FavouriteAccessTests(APITestCase):
     def test_people_see_their_own_their_groups_and_the_sites_favourites(self):
         self.assertEqual(self.visible_to(self.ada), {"human", "rat"})
         self.assertEqual(self.visible_to(self.grace), {"zebrafish", "mouse", "rat"})
-        self.assertEqual(self.visible_to(self.staff), {"human", "zebrafish", "mouse", "rat"})
+        self.assertEqual(self.visible_to(self.staff), {"mouse", "rat"})
 
     def test_a_job_submitter_sees_the_favourites_of_the_group_processing_their_job(self):
         InstrumentJob.objects.create(user=self.ada, job_name="HEp-3 dormancy", lab_group=self.core)
@@ -83,3 +83,14 @@ class FavouriteAccessTests(APITestCase):
         )
         self.assertEqual(self.client.delete(f"/api/v1/favourite-options/{self.sites.id}/").status_code, 403)
         self.assertIn(self.client.delete(f"/api/v1/favourite-options/{self.hers.id}/").status_code, (403, 404))
+
+    def test_staff_cannot_see_or_change_someone_elses_personal_favourite(self):
+        self.client.force_authenticate(self.staff)
+        self.assertEqual(self.client.get(f"/api/v1/favourite-options/{self.mine.id}/").status_code, 404)
+        response = self.client.patch(
+            f"/api/v1/favourite-options/{self.mine.id}/", {"display_value": "Homo sapiens"}, format="json"
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.client.delete(f"/api/v1/favourite-options/{self.mine.id}/").status_code, 404)
+        self.mine.refresh_from_db()
+        self.assertEqual((self.mine.user, self.mine.display_value), (self.ada, "human"))

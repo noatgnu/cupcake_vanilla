@@ -1,5 +1,7 @@
 # CUPCAKE Metadata
 
+The [developer manual](https://noatgnu.github.io/cupcake-manual/developer/latest/index.html) covers how the Cupcake repositories fit together, setting up, conventions, releasing and testing.
+
 CUPCAKE (Comprehensive User-friendly Platform for Collaborative and Knowledge-based Experimental data management) is a modular Django system for managing scientific metadata, user collaboration, laboratory instruments, and inventory management with SDRF-compliant data processing.
 
 ## Configuration Options

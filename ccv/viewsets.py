@@ -3507,7 +3507,7 @@ class FavouriteMetadataOptionViewSet(FilterMixin, viewsets.ModelViewSet):
 
     Personal favourites belong to and are seen by their owner. Lab group favourites are seen by those who may use the
     group's favourites and changed by those part of the group. Global favourites are seen by everyone and changed by
-    staff. Staff see every favourite.
+    staff. Staff also see every lab group's favourites; personal favourites are seen only by their owner.
     """
 
     queryset = FavouriteMetadataOption.objects.all()
@@ -3520,12 +3520,11 @@ class FavouriteMetadataOptionViewSet(FilterMixin, viewsets.ModelViewSet):
         """The favourites the user may see, filtered by the query parameters."""
         queryset = super().get_queryset()
         user = self.request.user
-        if not (user.is_staff or user.is_superuser):
-            queryset = queryset.filter(
-                Q(is_global=True)
-                | Q(user=user, lab_group__isnull=True, is_global=False)
-                | Q(lab_group_id__in=favourite_lab_group_ids(user))
-            )
+        own = Q(user=user, lab_group__isnull=True, is_global=False)
+        if user.is_staff or user.is_superuser:
+            queryset = queryset.filter(Q(is_global=True) | Q(lab_group__isnull=False) | own)
+        else:
+            queryset = queryset.filter(Q(is_global=True) | Q(lab_group_id__in=favourite_lab_group_ids(user)) | own)
 
         # Filter by user
         user_id = self.request.query_params.get("user_id")
