@@ -10,7 +10,7 @@ FROM node:22-alpine AS frontend-builder
 
 ARG TUNNEL_DOMAIN=""
 
-RUN apk add --no-cache git curl bash
+RUN apk add --no-cache git curl bash python3 make g++ libsecret-dev
 
 WORKDIR /app
 
