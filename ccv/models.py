@@ -327,6 +327,52 @@ class MetadataTable(BaseMetadataTable):
         # Save the updated sample count
         self.save(update_fields=["sample_count"])
 
+    def _renumber_samples(self, numbering):
+        """
+        Give every sample the number it maps to, in the column modifiers and sample pools; samples not in the mapping
+        are dropped, and so are modifiers and pools left without samples.
+
+        Args:
+            numbering (dict[int, int]): The new 1-based index of each sample that is kept.
+
+        Returns:
+            tuple[int, int]: The number of columns and of pools changed.
+        """
+        columns_updated = 0
+        for column in self.columns.all():
+            if not column.modifiers:
+                continue
+            modifiers = []
+            for modifier in column.modifiers:
+                if not isinstance(modifier, dict) or "samples" not in modifier:
+                    modifiers.append(modifier)
+                    continue
+                indices = sorted(
+                    numbering[index]
+                    for index in column._parse_sample_indices_from_modifier_string(modifier["samples"])
+                    if index in numbering
+                )
+                if indices:
+                    modifiers.append({**modifier, "samples": column._format_sample_indices_to_string(indices)})
+            if modifiers != column.modifiers:
+                column.modifiers = modifiers
+                column.save(update_fields=["modifiers"])
+                columns_updated += 1
+        pools_updated = 0
+        for pool in self.sample_pools.all():
+            pooled_only = [numbering[s] for s in pool.pooled_only_samples if s in numbering]
+            pooled_and_independent = [numbering[s] for s in pool.pooled_and_independent_samples if s in numbering]
+            if (pooled_only, pooled_and_independent) == (pool.pooled_only_samples, pool.pooled_and_independent_samples):
+                continue
+            pools_updated += 1
+            if pooled_only or pooled_and_independent:
+                pool.pooled_only_samples = pooled_only
+                pool.pooled_and_independent_samples = pooled_and_independent
+                pool.save(update_fields=["pooled_only_samples", "pooled_and_independent_samples"])
+            else:
+                pool.delete()
+        return columns_updated, pools_updated
+
     def remove_samples(self, sample_indices):
         """
         Remove the given samples, numbering the remaining ones in their current order, with their values, modifiers
@@ -346,35 +392,8 @@ class MetadataTable(BaseMetadataTable):
         if len(removed) >= self.sample_count:
             raise ValueError("At least one sample must remain")
         kept = [index for index in range(1, self.sample_count + 1) if index not in removed]
-        numbering = {old: new for new, old in enumerate(kept, start=1)}
         with transaction.atomic():
-            for column in self.columns.all():
-                if not column.modifiers:
-                    continue
-                modifiers = []
-                for modifier in column.modifiers:
-                    if not isinstance(modifier, dict) or "samples" not in modifier:
-                        modifiers.append(modifier)
-                        continue
-                    indices = [
-                        numbering[index]
-                        for index in column._parse_sample_indices_from_modifier_string(modifier["samples"])
-                        if index in numbering
-                    ]
-                    if indices:
-                        modifiers.append({**modifier, "samples": column._format_sample_indices_to_string(indices)})
-                if modifiers != column.modifiers:
-                    column.modifiers = modifiers
-                    column.save(update_fields=["modifiers"])
-            for pool in self.sample_pools.all():
-                pool.pooled_only_samples = [numbering[s] for s in pool.pooled_only_samples if s in numbering]
-                pool.pooled_and_independent_samples = [
-                    numbering[s] for s in pool.pooled_and_independent_samples if s in numbering
-                ]
-                if pool.pooled_only_samples or pool.pooled_and_independent_samples:
-                    pool.save(update_fields=["pooled_only_samples", "pooled_and_independent_samples"])
-                else:
-                    pool.delete()
+            self._renumber_samples({old: new for new, old in enumerate(kept, start=1)})
             self.sample_count = len(kept)
             self.save(update_fields=["sample_count"])
         return len(kept)
@@ -600,51 +619,16 @@ class MetadataTable(BaseMetadataTable):
                 # This would overwrite an existing sample that's not being moved
                 raise ValueError(f"Index {new_idx} is occupied by a sample that's not being moved")
 
-        batch_summary = {
+        numbering = {index: index for index in range(1, self.sample_count + 1)}
+        numbering.update(index_mappings)
+        with transaction.atomic():
+            columns_updated, pools_updated = self._renumber_samples(numbering)
+        return {
             "changed": True,
             "total_mappings": len(index_mappings),
-            "columns_updated": 0,
-            "pools_updated": 0,
-            "individual_changes": [],
+            "columns_updated": columns_updated,
+            "pools_updated": pools_updated,
         }
-
-        # Apply changes - need to be careful about order to avoid conflicts
-        # For swaps and complex reorderings, use a temporary mapping approach
-        temp_offset = self.sample_count + 1000  # Use high temporary indices
-
-        # Step 1: Move all old indices to temporary positions
-        temp_mappings = {}
-        for old_idx, new_idx in index_mappings.items():
-            temp_idx = temp_offset + old_idx
-            temp_mappings[old_idx] = temp_idx
-            change_result = self.change_sample_index(old_idx, temp_idx)
-            batch_summary["individual_changes"].append(
-                {"step": "temp_move", "old": old_idx, "temp": temp_idx, "result": change_result}
-            )
-
-        # Step 2: Move from temporary positions to final positions
-        for old_idx, new_idx in index_mappings.items():
-            temp_idx = temp_offset + old_idx
-            change_result = self.change_sample_index(temp_idx, new_idx)
-            batch_summary["individual_changes"].append(
-                {
-                    "step": "final_move",
-                    "temp": temp_idx,
-                    "new": new_idx,
-                    "original_old": old_idx,
-                    "result": change_result,
-                }
-            )
-
-        # Summarize total changes
-        batch_summary["columns_updated"] = sum(
-            change["result"].get("columns_updated", 0) for change in batch_summary["individual_changes"]
-        )
-        batch_summary["pools_updated"] = sum(
-            change["result"].get("pools_updated", 0) for change in batch_summary["individual_changes"]
-        )
-
-        return batch_summary
 
     def reorder_columns_by_schema(
         self, schema_names: list[str] = None, schema_ids: list[int] = None, schema_dir: str = None
