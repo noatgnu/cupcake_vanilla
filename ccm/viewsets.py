@@ -323,7 +323,7 @@ class InstrumentViewSet(DeletionLogMixin, BaseViewSet):
         if not instrument.metadata_table:
             return Response({"error": "No metadata table found for this instrument"}, status=status.HTTP_404_NOT_FOUND)
 
-        serializer = MetadataTableSerializer(instrument.metadata_table)
+        serializer = MetadataTableSerializer(instrument.metadata_table, context={"request": request})
         return Response(serializer.data)
 
     @extend_schema(
@@ -357,6 +357,7 @@ class InstrumentViewSet(DeletionLogMixin, BaseViewSet):
                 name=column_data["name"],
                 type=column_data.get("type", "characteristics"),
                 value=column_data.get("value", ""),
+                ontology_type=column_data.get("ontology_type"),
                 column_position=instrument.metadata_table.get_column_count(),
                 mandatory=column_data.get("mandatory", False),
                 hidden=column_data.get("hidden", False),
@@ -1179,7 +1180,7 @@ class StoredReagentViewSet(DeletionLogMixin, BaseViewSet):
                 {"error": "No metadata table found for this stored reagent"}, status=status.HTTP_404_NOT_FOUND
             )
 
-        serializer = MetadataTableSerializer(stored_reagent.metadata_table)
+        serializer = MetadataTableSerializer(stored_reagent.metadata_table, context={"request": request})
         return Response(serializer.data)
 
     @extend_schema(
@@ -1215,6 +1216,7 @@ class StoredReagentViewSet(DeletionLogMixin, BaseViewSet):
                 name=column_data["name"],
                 type=column_data.get("type", "characteristics"),
                 value=column_data.get("value", ""),
+                ontology_type=column_data.get("ontology_type"),
                 column_position=stored_reagent.metadata_table.get_column_count(),
                 mandatory=column_data.get("mandatory", False),
                 hidden=column_data.get("hidden", False),
