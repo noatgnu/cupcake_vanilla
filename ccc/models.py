@@ -5,18 +5,29 @@ This module contains the core user management, lab group collaboration,
 and site administration functionality that can be reused across CUPCAKE applications.
 """
 
+import glob
 import logging
 import os
+import traceback
 import uuid
+from datetime import timedelta
+from io import StringIO
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.contrib.auth.models import User
 from django.contrib.contenttypes.fields import GenericRelation
 from django.core.exceptions import ValidationError
+from django.core.management import call_command
+from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
 from django.db import models
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.crypto import get_random_string
 
+import django_rq
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
 from simple_history.models import HistoricalRecords
 
 from ccc.encryption import EncryptedTextField
@@ -751,11 +762,6 @@ class SiteConfig(models.Model):
         Returns:
             list: List of dictionaries with model information
         """
-        import glob
-        import os
-
-        from django.conf import settings
-
         models_dir = os.path.dirname(settings.WHISPERCPP_DEFAULT_MODEL)
         if not os.path.exists(models_dir):
             return []
@@ -1051,8 +1057,6 @@ class LabGroup(models.Model):
         Returns:
             set[int]: A set of lab group IDs.
         """
-        from django.db.models import Q
-
         accessible_groups = set()
         direct_groups = cls.objects.filter(Q(members=user) | Q(creator=user))
 
@@ -1079,8 +1083,6 @@ class LabGroup(models.Model):
         Returns:
             QuerySet[User]: A queryset of all member users.
         """
-        from django.contrib.auth import get_user_model
-
         User = get_user_model()
 
         if not include_subgroups:
@@ -1241,10 +1243,6 @@ class LabGroupInvitation(models.Model):
             self.invitation_token = get_random_string(64)
 
         if not self.expires_at:
-            from datetime import timedelta
-
-            from django.utils import timezone
-
             self.expires_at = timezone.now() + timedelta(days=7)  # 7 days expiry
 
         super().save(*args, **kwargs)
@@ -1748,8 +1746,6 @@ class Annotation(AbstractResource):
         Returns:
             str: Signed token containing annotation ID, user ID, and file path
         """
-        from django.core.signing import TimestampSigner
-
         signer = TimestampSigner()
         payload = f"{self.id}:{user.id}:{self.file.name}"
         return signer.sign(payload)
@@ -1765,10 +1761,6 @@ class Annotation(AbstractResource):
         Returns:
             Tuple of (Annotation instance, User instance) if valid, (None, None) otherwise
         """
-        from django.conf import settings
-        from django.contrib.auth import get_user_model
-        from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
-
         User = get_user_model()
         signer = TimestampSigner()
 
@@ -1915,9 +1907,6 @@ class AsyncTaskStatus(models.Model):
 
     def send_websocket_update(self):
         """Send task status update via WebSocket."""
-        from asgiref.sync import async_to_sync
-        from channels.layers import get_channel_layer
-
         try:
             channel_layer = get_channel_layer()
             if not channel_layer:
@@ -1957,7 +1946,6 @@ class AsyncTaskStatus(models.Model):
             logger.debug("WebSocket update sent for task %s", self.id)
         except Exception as e:
             logger.error("Error sending WebSocket update for task %s: %s", self.id, e)
-            import traceback
 
             traceback.print_exc()
 
@@ -2015,8 +2003,6 @@ class TaskResult(models.Model):
         Returns:
             Tuple of (signed_token, nginx_internal_path)
         """
-        from django.core.signing import TimestampSigner
-
         signer = TimestampSigner()
 
         payload = f"{self.task.id}:{self.task.user.id}:{self.file.name}"
@@ -2040,8 +2026,6 @@ class TaskResult(models.Model):
         Returns:
             TaskResult instance if valid, None otherwise
         """
-        from django.core.signing import TimestampSigner
-
         signer = TimestampSigner()
 
         try:
@@ -2049,8 +2033,6 @@ class TaskResult(models.Model):
             payload = signer.unsign(signed_token, max_age=max_age)
 
             task_id, user_id, file_path = payload.split(":", 2)
-
-            from django.contrib.auth import get_user_model
 
             User = get_user_model()
             user = User.objects.get(id=user_id)
@@ -2170,21 +2152,17 @@ class ManagementCommandExecution(models.Model):
 
     def run_async(self):
         """Queue command for background execution."""
-        from ccc.tasks import run_management_command_async
-
         self.status = "QUEUED"
         self.save(update_fields=["status"])
 
-        job = run_management_command_async.delay(str(self.id))
+        job = django_rq.get_queue("default").enqueue(
+            "ccc.tasks.run_management_command_async", str(self.id), job_timeout="30m"
+        )
         self.job_id = job.id
         self.save(update_fields=["job_id"])
 
     def run_sync(self):
         """Execute the management command synchronously."""
-        from io import StringIO
-
-        from django.core.management import call_command
-
         self.status = "RUNNING"
         self.started_at = timezone.now()
         self.save(update_fields=["status", "started_at"])
@@ -2208,8 +2186,6 @@ class ManagementCommandExecution(models.Model):
         """Refresh status from RQ job if running async."""
         if not self.job_id or self.status in ["SUCCESS", "FAILURE"]:
             return
-
-        import django_rq
 
         try:
             queue = django_rq.get_queue("default")
