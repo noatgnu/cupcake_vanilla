@@ -16,7 +16,7 @@ from django.utils import timezone
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from ccc.models import Annotation, AsyncTaskStatus, LabGroupPermission, SiteConfig
+from ccc.models import Annotation, AsyncTaskStatus, LabGroup, LabGroupPermission, SiteConfig
 
 logger = logging.getLogger(__name__)
 
@@ -339,6 +339,17 @@ class InstrumentJobSerializer(serializers.ModelSerializer):
             "can_delete",
             "can_edit_metadata",
         ]
+
+    def validate_project(self, project):
+        if project is None or (self.instance and self.instance.project_id == project.pk):
+            return project
+
+        user = self.context["request"].user
+        if user.is_staff or user.is_superuser or project.owner_id == user.pk:
+            return project
+        if project.lab_group_id in LabGroup.get_accessible_group_ids(user):
+            return project
+        raise serializers.ValidationError("You do not have access to this project.")
 
     def validate_job_name(self, value):
         """Validate job name is reasonable length."""

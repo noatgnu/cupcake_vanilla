@@ -6,6 +6,7 @@ from rest_framework.test import APITestCase
 
 from ccc.models import LabGroup, LabGroupPermission
 from ccm.models import InstrumentJob
+from ccrv.models import Project
 from ccv.models import MetadataTable
 
 
@@ -57,3 +58,23 @@ class JobEditingTests(APITestCase):
         job = self.client.get(f"/api/v1/instrument-jobs/{self.job.id}/").data
         self.assertTrue(job["can_edit"])
         self.assertTrue(job["can_edit_staff_only_columns"])
+
+    def test_job_project_can_be_assigned_changed_and_cleared(self):
+        self.client.force_authenticate(self.submitter)
+        self.job.status = "draft"
+        self.job.save(update_fields=["status"])
+        first = Project.objects.create(owner=self.submitter, project_name="First project")
+        second = Project.objects.create(owner=self.submitter, project_name="Second project")
+        private = Project.objects.create(owner=self.outsider, project_name="Private project")
+        url = f"/api/v1/instrument-jobs/{self.job.pk}/"
+
+        for project_id in (first.pk, second.pk, None):
+            response = self.client.patch(url, {"project": project_id}, format="json")
+            self.assertEqual(response.status_code, 200, response.data)
+            self.job.refresh_from_db()
+            self.assertEqual(self.job.project_id, project_id)
+
+        response = self.client.patch(url, {"project": private.pk}, format="json")
+        self.assertEqual(response.status_code, 400, response.data)
+        self.job.refresh_from_db()
+        self.assertIsNone(self.job.project_id)

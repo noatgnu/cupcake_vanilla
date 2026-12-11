@@ -6,12 +6,13 @@ faithfully representing the migrated model structure.
 """
 
 from django.contrib.auth import get_user_model
+from django.db.models import Q
 from django.urls import reverse
 
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from ccc.models import AsyncTaskStatus, SiteConfig
+from ccc.models import AsyncTaskStatus, LabGroup, SiteConfig
 from ccc.serializers import RemoteHostSerializer
 from ccm.models import Reagent
 from ccm.serializers import ReagentSerializer
@@ -396,6 +397,7 @@ class SessionSerializer(serializers.ModelSerializer):
     owner_display_name = serializers.SerializerMethodField()
     editors_usernames = serializers.StringRelatedField(source="editors", many=True, read_only=True)
     viewers_usernames = serializers.StringRelatedField(source="viewers", many=True, read_only=True)
+    projects = serializers.PrimaryKeyRelatedField(many=True, queryset=Project.objects.all(), required=False)
 
     # Related data
     remote_host_info = RemoteHostSerializer(source="remote_host", read_only=True, allow_null=True)
@@ -425,6 +427,7 @@ class SessionSerializer(serializers.ModelSerializer):
             "viewers",
             "viewers_usernames",
             "protocols",
+            "projects",
             "protocol_count",
             "duration",
             "is_running",
@@ -437,6 +440,22 @@ class SessionSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["id", "unique_id", "created_at", "updated_at"]
+
+    def validate_projects(self, projects):
+        user = self.context["request"].user
+        if user.is_staff or user.is_superuser:
+            return projects
+
+        selected = {project.pk for project in projects}
+        existing = set(self.instance.projects.values_list("pk", flat=True)) if self.instance else set()
+        changed = selected.symmetric_difference(existing)
+        accessible_groups = LabGroup.get_accessible_group_ids(user)
+        allowed = Project.objects.filter(pk__in=changed).filter(
+            Q(owner=user) | Q(lab_group_id__in=accessible_groups)
+        )
+        if allowed.count() != len(changed):
+            raise serializers.ValidationError("You do not have access to change one or more selected projects.")
+        return projects
 
     def get_owner_display_name(self, obj) -> str | None:
         """Get display name for owner."""
@@ -685,6 +704,7 @@ class SessionCreateSerializer(SessionSerializer):
             "enabled",
             "owner",
             "protocols",
+            "projects",
             "editors",
             "viewers",
             "remote_id",

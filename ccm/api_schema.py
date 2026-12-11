@@ -98,9 +98,10 @@ class JobAutocompleteSerializer(serializers.Serializer):
 
 
 class ColumnValuesSerializer(serializers.Serializer):
-    """Distinct values of a column across the project's job metadata, most recent first."""
+    """Distinct values of a column across the project's visible session annotations and jobs."""
 
     values = serializers.ListField(child=serializers.CharField())
+    session_annotation_values = serializers.ListField(child=serializers.CharField())
 
 
 class JobMetadataFromTemplateSerializer(serializers.Serializer):

@@ -290,6 +290,32 @@ class SessionAPITests(CCRVAPITestCase):
         self.assertEqual(response.data["owner"], self.regular_user.id)
         self.assertIsNotNone(response.data["unique_id"])
 
+    def test_session_projects_can_be_selected_at_creation_and_updated(self):
+        self.client.force_authenticate(user=self.regular_user)
+        first = Project.objects.create(owner=self.regular_user, project_name="First")
+        second = Project.objects.create(owner=self.regular_user, project_name="Second")
+        private = Project.objects.create(owner=self.staff_user, project_name="Private")
+
+        created = self.client.post(
+            reverse("ccrv:session-list"),
+            {"name": "Project session", "projects": [first.pk, second.pk]},
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
+        self.assertCountEqual(created.data["projects"], [first.pk, second.pk])
+        detail = reverse("ccrv:session-detail", kwargs={"pk": created.data["id"]})
+        updated = self.client.patch(detail, {"projects": [second.pk]}, format="json")
+        self.assertEqual(updated.status_code, status.HTTP_200_OK, updated.data)
+        self.assertEqual(updated.data["projects"], [second.pk])
+
+        denied = self.client.patch(detail, {"projects": [private.pk]}, format="json")
+        self.assertEqual(denied.status_code, status.HTTP_400_BAD_REQUEST, denied.data)
+        self.assertEqual(self.client.get(detail).data["projects"], [second.pk])
+
+        cleared = self.client.patch(detail, {"projects": []}, format="json")
+        self.assertEqual(cleared.status_code, status.HTTP_200_OK, cleared.data)
+        self.assertEqual(self.client.get(detail).data["projects"], [])
+
     def test_filter_by_updated_at_gte_excludes_older_records(self):
         """Test incremental sync filtering: updated_at__gte excludes records updated before the cursor."""
         self.client.force_authenticate(user=self.regular_user)

@@ -24,6 +24,8 @@ from ccc.api_schema import ActionMessageSerializer, DetailSerializer, ErrorSeria
 from ccc.mixins import DeletionLogMixin
 from ccc.models import Annotation, AnnotationFolder, ResourceType
 from ccc.serializers import AnnotationFolderSerializer
+from ccrv.models import SessionAnnotation
+from ccrv.permissions import visible_through_session
 from ccv.models import LabGroup, MetadataColumn, MetadataTableTemplate
 from ccv.serializers import MetadataColumnSerializer, MetadataTableSerializer
 
@@ -699,7 +701,8 @@ class InstrumentJobViewSet(BaseViewSet):
         tags=["instrument-jobs"],
         filters=False,
         parameters=[
-            OpenApiParameter("project_id", int, required=True),
+            OpenApiParameter("project_id", int),
+            OpenApiParameter("job_id", int),
             OpenApiParameter("column_name", str, required=True),
         ],
         responses={200: ColumnValuesSerializer, 400: ErrorSerializer, 403: ErrorSerializer, 404: ErrorSerializer},
@@ -709,36 +712,70 @@ class InstrumentJobViewSet(BaseViewSet):
         project_id = request.query_params.get("project_id")
         column_name = request.query_params.get("column_name")
 
-        if not project_id or not column_name:
+        job_id = request.query_params.get("job_id")
+        if not column_name or bool(project_id) == bool(job_id):
             return Response(
-                {"error": "project_id and column_name are both required"}, status=status.HTTP_400_BAD_REQUEST
+                {"error": "column_name and exactly one of project_id or job_id are required"},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
-        project_jobs = InstrumentJob.objects.filter(project_id=project_id)
-        if not project_jobs.exists():
-            return Response({"error": "Project not found or has no jobs"}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            lookup_id = int(job_id or project_id)
+            if not 0 < lookup_id <= 2**63 - 1:
+                raise ValueError
+        except ValueError:
+            return Response({"error": "Invalid job or project ID"}, status=status.HTTP_400_BAD_REQUEST)
 
-        if not any(job.can_view(request.user) for job in project_jobs):
+        visible_jobs = InstrumentJob.objects.all()
+        user = request.user
+        if not (user.is_staff or user.is_superuser):
+            group_ids = set(LabGroup.objects.filter(members=user).values_list("pk", flat=True))
+            frontier = group_ids.copy()
+            while frontier:
+                frontier = set(LabGroup.objects.filter(pk__in=frontier, parent_group__isnull=False)
+                               .values_list("parent_group_id", flat=True)) - group_ids
+                group_ids.update(frontier)
+            visible_jobs = visible_jobs.filter(
+                Q(user=user) | (~Q(status="draft") & (Q(staff=user) | Q(lab_group_id__in=group_ids)))
+            ).distinct()
+        if job_id:
+            job = get_object_or_404(InstrumentJob, pk=lookup_id)
+            if not visible_jobs.filter(pk=lookup_id).exists():
+                return Response(status=status.HTTP_403_FORBIDDEN)
+            project_id = job.project_id
+            if project_id is None:
+                return Response({"values": [], "session_annotation_values": []})
+        else:
+            project_id = lookup_id
+
+        visible_project_jobs = visible_jobs.filter(project_id=project_id)
+        if not job_id and not visible_project_jobs.exists():
+            if not InstrumentJob.objects.filter(project_id=project_id).exists():
+                return Response({"error": "Project not found or has no jobs"}, status=status.HTTP_404_NOT_FOUND)
             return Response(
                 {"error": "Permission denied: cannot view this project's jobs"}, status=status.HTTP_403_FORBIDDEN
             )
 
-        job_table_ids = project_jobs.exclude(metadata_table__isnull=True).values_list("metadata_table_id", flat=True)
+        job_table_ids = visible_project_jobs.exclude(metadata_table__isnull=True).values_list("metadata_table_id", flat=True)
+        session_tables = visible_through_session(
+            SessionAnnotation.objects.filter(
+                session__projects__id=project_id,
+                metadata_table__isnull=False,
+                annotation__scratched=False,
+            ),
+            request.user,
+        ).values_list("metadata_table_id", flat=True)
 
-        values = (
-            MetadataColumn.objects.filter(metadata_table_id__in=job_table_ids, name__iexact=column_name)
-            .exclude(value__isnull=True)
-            .exclude(value__exact="")
-            .order_by("-updated_at")
-            .values_list("value", flat=True)
-        )
-
-        seen = []
-        for value in values:
-            if value not in seen:
-                seen.append(value)
-
-        return Response({"values": seen})
+        columns = MetadataColumn.objects.filter(name__iexact=column_name, hidden=False)
+        columns = columns.exclude(value__isnull=True).exclude(value__exact="").order_by("-updated_at", "-pk")
+        annotation_values = list(dict.fromkeys(
+            columns.filter(metadata_table_id__in=session_tables).values_list("value", flat=True)
+        ))
+        job_values = columns.filter(metadata_table_id__in=job_table_ids).values_list("value", flat=True)
+        return Response({
+            "values": list(dict.fromkeys([*annotation_values, *job_values])),
+            "session_annotation_values": annotation_values,
+        })
 
     @extend_schema(
         tags=["instrument-jobs"],
