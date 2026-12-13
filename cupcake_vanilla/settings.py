@@ -90,6 +90,7 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "social_django.middleware.SocialAuthExceptionMiddleware",
     "simple_history.middleware.HistoryRequestMiddleware",
+    "ccc.idempotency.middleware.IdempotencyKeyMiddleware",
 ]
 
 ROOT_URLCONF = "cupcake_vanilla.urls"
@@ -357,6 +358,7 @@ CORS_ALLOW_HEADERS = [
     "content-range",
     "content-disposition",
     "x-cupcake-ccv-instance-id",
+    "idempotency-key",
     "http_x_cupcake_ccv_instance_id",
     "http-x-session-token",
     "http-x-csrftoken",

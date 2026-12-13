@@ -2261,4 +2261,5 @@ class DeletionLog(models.Model):
 
 
 from ccc.device_token.model import DeviceToken  # noqa: E402, F401
+from ccc.idempotency.model import IdempotentRequest  # noqa: E402, F401
 from ccc.plugin.model import Plugin  # noqa: E402, F401
