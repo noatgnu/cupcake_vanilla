@@ -476,6 +476,7 @@ class PublicSiteConfigSerializer(serializers.Serializer):
     allow_user_registration = serializers.BooleanField()
     enable_orcid_login = serializers.BooleanField()
     booking_deletion_window_minutes = serializers.IntegerField()
+    backup_cross_account_replay = serializers.ChoiceField(choices=["blocked", "admin_approval"])
     ui_features = serializers.DictField(child=serializers.BooleanField())
     installed_apps = serializers.DictField(child=InstalledAppSerializer())
     max_upload_size = serializers.IntegerField()

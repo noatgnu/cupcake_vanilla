@@ -8,6 +8,8 @@ from django.urls import include, path
 
 from rest_framework.routers import DefaultRouter
 
+from ccc.backup_replay.viewsets import BackupReplayRequestViewSet
+from ccc.deleted_resources import DeletedResourceLookupView, ResourceAvailabilityView
 from ccc.device_token.viewsets import DeviceSummaryViewSet, DeviceTokenViewSet
 from ccc.plugin.viewset import PluginViewSet
 
@@ -44,10 +46,13 @@ router.register(r"appliance", ApplianceViewSet, basename="appliance")
 router.register(r"device-tokens", DeviceTokenViewSet, basename="devicetoken")
 router.register(r"device", DeviceSummaryViewSet, basename="device")
 router.register(r"plugins", PluginViewSet, basename="plugin")
+router.register(r"backup-replay-requests", BackupReplayRequestViewSet, basename="backupreplayrequest")
 
 urlpatterns = [
     # DRF ViewSet endpoints (api/v1/ prefix comes from main urls.py)
     path("", include(router.urls)),
+    path("deleted-resources/lookup/", DeletedResourceLookupView.as_view(), name="deleted-resource-lookup"),
+    path("resource-availability/", ResourceAvailabilityView.as_view(), name="resource-availability"),
     # Chunked upload endpoints
     path("annotation-chunked-upload/", AnnotationChunkedUploadView.as_view(), name="annotation-chunked-upload"),
     path(

@@ -9,3 +9,6 @@ class CcrvConfig(AppConfig):
     def ready(self):
         """Import signals when app is ready."""
         import ccrv.signals  # noqa: F401
+        from ccrv.resource_types import register_resource_types
+
+        register_resource_types()

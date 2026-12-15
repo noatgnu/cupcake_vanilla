@@ -83,6 +83,7 @@ class SiteConfigSerializer(serializers.ModelSerializer):
             "allow_user_registration",
             "enable_orcid_login",
             "booking_deletion_window_minutes",
+            "backup_cross_account_replay",
             "whisper_cpp_model",
             "available_whisper_models",
             "ui_features",

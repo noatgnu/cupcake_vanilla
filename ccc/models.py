@@ -649,6 +649,19 @@ class SiteConfig(models.Model):
         "Staff and instrument managers can always delete bookings.",
     )
 
+    BACKUP_REPLAY_BLOCKED = "blocked"
+    BACKUP_REPLAY_ADMIN_APPROVAL = "admin_approval"
+    BACKUP_REPLAY_CHOICES = [
+        (BACKUP_REPLAY_BLOCKED, "Blocked"),
+        (BACKUP_REPLAY_ADMIN_APPROVAL, "Allowed after staff approval"),
+    ]
+    backup_cross_account_replay = models.CharField(
+        max_length=32,
+        choices=BACKUP_REPLAY_CHOICES,
+        default=BACKUP_REPLAY_BLOCKED,
+        help_text="Whether changes from a notebook backup made under another account can be replayed on this server. "
+        "With staff approval, each replay needs a request approved by a staff member.",
+    )
     whisper_cpp_model = models.CharField(
         max_length=512,
         default="/app/whisper.cpp/models/ggml-medium.bin",
@@ -2260,6 +2273,7 @@ class DeletionLog(models.Model):
         return f"{self.content_type.model}#{self.object_id} deleted at {self.deleted_at}"
 
 
+from ccc.backup_replay.model import BackupReplayRequest  # noqa: E402, F401
 from ccc.device_token.model import DeviceToken  # noqa: E402, F401
 from ccc.idempotency.model import IdempotentRequest  # noqa: E402, F401
 from ccc.plugin.model import Plugin  # noqa: E402, F401

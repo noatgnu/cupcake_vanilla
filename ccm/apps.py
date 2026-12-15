@@ -25,3 +25,6 @@ class CcmConfig(AppConfig):
             import ccm.signals  # noqa F401
         except ImportError:
             pass
+        from ccm.resource_types import register_resource_types
+
+        register_resource_types()
