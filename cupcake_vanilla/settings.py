@@ -93,6 +93,8 @@ MIDDLEWARE = [
     "ccc.idempotency.middleware.IdempotencyKeyMiddleware",
 ]
 
+IDEMPOTENCY_RETENTION_DAYS = int(os.environ.get("IDEMPOTENCY_RETENTION_DAYS", "365"))
+
 ROOT_URLCONF = "cupcake_vanilla.urls"
 
 TEMPLATES = [

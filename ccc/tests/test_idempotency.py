@@ -61,7 +61,10 @@ class IdempotencyKeyMiddlewareTest(APITestCase):
     def test_in_flight_key_returns_conflict_until_stale(self):
         key = "dddddddd-0000-0000-0000-000000000001"
         pending = IdempotentRequest.objects.create(user=self.user, key=key, path=self.url, created_at=timezone.now())
-        self.assertEqual(self._post(key).status_code, 409)
+        conflict = self._post(key)
+        self.assertEqual(conflict.status_code, 409)
+        self.assertIn("Idempotency-Key", conflict.json()["detail"])
+        self.assertIn("still being processed", conflict.json()["detail"])
         IdempotentRequest.objects.filter(pk=pending.pk).update(created_at=timezone.now() - timedelta(hours=1))
         self.assertEqual(self._post(key).status_code, 201)
         self.assertEqual(Project.objects.filter(owner=self.user).count(), 1)

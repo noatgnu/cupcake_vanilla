@@ -1,0 +1,9 @@
+[Unit]
+Description=Delete expired Cupcake Vanilla Idempotency-Key records
+
+[Service]
+Type=oneshot
+WorkingDirectory=/path/to/cupcake_vanilla
+ExecStart=/path/to/cupcake_vanilla/.venv/bin/python manage.py prune_idempotent_requests
+StandardOutput=journal
+StandardError=journal
