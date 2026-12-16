@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.utils import timezone
@@ -22,6 +23,16 @@ class IdempotencyKeyMiddlewareTest(APITestCase):
     def _post(self, key, name="Restored project", client=None):
         headers = {"HTTP_IDEMPOTENCY_KEY": key} if key else {}
         return (client or self.client).post(self.url, {"project_name": name}, format="json", **headers)
+
+    def test_stored_response_schedules_pruning_and_refused_one_does_not(self):
+        with patch("ccc.idempotency.middleware.schedule_idempotency_pruning") as schedule:
+            self.assertEqual(self._post("eeeeeeee-0000-0000-0000-000000000001").status_code, 201)
+            self.assertEqual(schedule.call_count, 1)
+            refused = self.client.post(
+                self.url, {}, format="json", HTTP_IDEMPOTENCY_KEY="eeeeeeee-0000-0000-0000-000000000002"
+            )
+            self.assertEqual(refused.status_code, 400)
+            self.assertEqual(schedule.call_count, 1)
 
     def test_repeated_key_creates_once_and_replays_first_response(self):
         key = "6f1c2a7e-3b4d-4e5f-8a9b-0c1d2e3f4a5b"

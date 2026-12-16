@@ -10,6 +10,7 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from ccc.device_token.auth import DeviceTokenAuthentication
 from ccc.idempotency.model import IdempotentRequest
+from ccc.idempotency.pruning import schedule_idempotency_pruning
 
 KEY_PATTERN = re.compile(r"^[a-z0-9._:-]{8,128}$")
 IN_PROGRESS_TIMEOUT = timedelta(minutes=10)
@@ -21,6 +22,7 @@ class IdempotencyKeyMiddleware:
     authenticators = (DeviceTokenAuthentication(), JWTAuthentication())
 
     def __init__(self, get_response):
+        """Wrap the next handler in the middleware chain."""
         self.get_response = get_response
 
     def __call__(self, request):
@@ -51,6 +53,7 @@ class IdempotencyKeyMiddleware:
                 response_body=bytes(response.content),
                 completed_at=timezone.now(),
             )
+            schedule_idempotency_pruning()
         else:
             IdempotentRequest.objects.filter(pk=record.pk).delete()
         return response
