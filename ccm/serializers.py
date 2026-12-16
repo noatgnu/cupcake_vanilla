@@ -1218,6 +1218,12 @@ class InstrumentUsageJobAnnotationSerializer(serializers.ModelSerializer):
 class StoredReagentAnnotationSerializer(serializers.ModelSerializer):
     """Serializer for StoredReagentAnnotation model."""
 
+    annotation_owner = serializers.IntegerField(
+        source="annotation.owner_id", read_only=True, allow_null=True, default=None
+    )
+    annotation_owner_username = serializers.CharField(
+        source="annotation.owner.username", read_only=True, allow_null=True, default=None
+    )
     annotation = serializers.PrimaryKeyRelatedField(queryset=Annotation.objects.all(), required=False, allow_null=True)
     annotation_data = serializers.JSONField(write_only=True, required=False)
     stored_reagent_name = serializers.CharField(source="stored_reagent.reagent.name", read_only=True)
@@ -1254,6 +1260,8 @@ class StoredReagentAnnotationSerializer(serializers.ModelSerializer):
             "language",
             "translation",
             "scratched",
+            "annotation_owner",
+            "annotation_owner_username",
             "file_url",
             "order",
             "created_at",

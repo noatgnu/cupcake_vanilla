@@ -732,8 +732,14 @@ class InstrumentJobViewSet(BaseViewSet):
             group_ids = set(LabGroup.objects.filter(members=user).values_list("pk", flat=True))
             frontier = group_ids.copy()
             while frontier:
-                frontier = set(LabGroup.objects.filter(pk__in=frontier, parent_group__isnull=False)
-                               .values_list("parent_group_id", flat=True)) - group_ids
+                frontier = (
+                    set(
+                        LabGroup.objects.filter(pk__in=frontier, parent_group__isnull=False).values_list(
+                            "parent_group_id", flat=True
+                        )
+                    )
+                    - group_ids
+                )
                 group_ids.update(frontier)
             visible_jobs = visible_jobs.filter(
                 Q(user=user) | (~Q(status="draft") & (Q(staff=user) | Q(lab_group_id__in=group_ids)))
@@ -756,7 +762,9 @@ class InstrumentJobViewSet(BaseViewSet):
                 {"error": "Permission denied: cannot view this project's jobs"}, status=status.HTTP_403_FORBIDDEN
             )
 
-        job_table_ids = visible_project_jobs.exclude(metadata_table__isnull=True).values_list("metadata_table_id", flat=True)
+        job_table_ids = visible_project_jobs.exclude(metadata_table__isnull=True).values_list(
+            "metadata_table_id", flat=True
+        )
         session_tables = visible_through_session(
             SessionAnnotation.objects.filter(
                 session__projects__id=project_id,
@@ -768,14 +776,16 @@ class InstrumentJobViewSet(BaseViewSet):
 
         columns = MetadataColumn.objects.filter(name__iexact=column_name, hidden=False)
         columns = columns.exclude(value__isnull=True).exclude(value__exact="").order_by("-updated_at", "-pk")
-        annotation_values = list(dict.fromkeys(
-            columns.filter(metadata_table_id__in=session_tables).values_list("value", flat=True)
-        ))
+        annotation_values = list(
+            dict.fromkeys(columns.filter(metadata_table_id__in=session_tables).values_list("value", flat=True))
+        )
         job_values = columns.filter(metadata_table_id__in=job_table_ids).values_list("value", flat=True)
-        return Response({
-            "values": list(dict.fromkeys([*annotation_values, *job_values])),
-            "session_annotation_values": annotation_values,
-        })
+        return Response(
+            {
+                "values": list(dict.fromkeys([*annotation_values, *job_values])),
+                "session_annotation_values": annotation_values,
+            }
+        )
 
     @extend_schema(
         tags=["instrument-jobs"],
@@ -1734,7 +1744,9 @@ class StoredReagentAnnotationViewSet(BaseViewSet):
     def get_queryset(self):
         """Filter annotations by stored reagent access permissions."""
         user = self.request.user
-        queryset = self.queryset.select_related("stored_reagent__storage_object", "stored_reagent__user")
+        queryset = self.queryset.select_related(
+            "stored_reagent__storage_object", "stored_reagent__user", "annotation__owner"
+        )
 
         if user.is_staff or user.is_superuser:
             return queryset

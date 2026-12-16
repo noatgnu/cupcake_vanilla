@@ -1653,7 +1653,7 @@ class SessionAnnotationViewSet(DeletionLogMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         """Filter session annotations based on user permissions (includes bubble-up from sub-groups)."""
         user = self.request.user
-        base_queryset = SessionAnnotation.objects.select_related("session", "annotation", "metadata_table")
+        base_queryset = SessionAnnotation.objects.select_related("session", "annotation__owner", "metadata_table")
         return visible_through_session(base_queryset, user, include_public=asks_for_one(self, "session"))
 
     def create(self, request, *args, **kwargs):
@@ -1895,7 +1895,7 @@ class StepAnnotationViewSet(DeletionLogMixin, ModelViewSet):
     def get_queryset(self):
         """Step annotations of sessions the user can view."""
         user = self.request.user
-        queryset = self.queryset.select_related("session", "step", "annotation").prefetch_related(
+        queryset = self.queryset.select_related("session", "step", "annotation__owner").prefetch_related(
             "instrument_usage_links"
         )
         return visible_through_session(queryset, user, include_public=asks_for_one(self, "session"))

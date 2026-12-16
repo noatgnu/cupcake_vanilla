@@ -450,9 +450,7 @@ class SessionSerializer(serializers.ModelSerializer):
         existing = set(self.instance.projects.values_list("pk", flat=True)) if self.instance else set()
         changed = selected.symmetric_difference(existing)
         accessible_groups = LabGroup.get_accessible_group_ids(user)
-        allowed = Project.objects.filter(pk__in=changed).filter(
-            Q(owner=user) | Q(lab_group_id__in=accessible_groups)
-        )
+        allowed = Project.objects.filter(pk__in=changed).filter(Q(owner=user) | Q(lab_group_id__in=accessible_groups))
         if allowed.count() != len(changed):
             raise serializers.ValidationError("You do not have access to change one or more selected projects.")
         return projects
@@ -500,6 +498,12 @@ class SessionSerializer(serializers.ModelSerializer):
 class SessionAnnotationSerializer(serializers.ModelSerializer):
     """Serializer for session annotations with metadata table functionality."""
 
+    annotation_owner = serializers.IntegerField(
+        source="annotation.owner_id", read_only=True, allow_null=True, default=None
+    )
+    annotation_owner_username = serializers.CharField(
+        source="annotation.owner.username", read_only=True, allow_null=True, default=None
+    )
     session_name = serializers.CharField(source="session.name", read_only=True, allow_null=True, default=None)
     annotation_type = serializers.CharField(source="annotation.annotation_type", read_only=True)
     annotation_text = serializers.CharField(source="annotation.annotation", required=False, allow_blank=True)
@@ -535,6 +539,8 @@ class SessionAnnotationSerializer(serializers.ModelSerializer):
             "language",
             "translation",
             "scratched",
+            "annotation_owner",
+            "annotation_owner_username",
             "file_url",
             "order",
             "metadata_table",
@@ -890,6 +896,12 @@ class TimeKeeperSerializer(serializers.ModelSerializer):
 class StepAnnotationSerializer(serializers.ModelSerializer):
     """Serializer for StepAnnotation model."""
 
+    annotation_owner = serializers.IntegerField(
+        source="annotation.owner_id", read_only=True, allow_null=True, default=None
+    )
+    annotation_owner_username = serializers.CharField(
+        source="annotation.owner.username", read_only=True, allow_null=True, default=None
+    )
     session_name = serializers.CharField(source="session.name", read_only=True, allow_null=True, default=None)
     step_description = serializers.CharField(
         source="step.step_description", read_only=True, allow_null=True, default=None
@@ -924,6 +936,8 @@ class StepAnnotationSerializer(serializers.ModelSerializer):
             "language",
             "translation",
             "scratched",
+            "annotation_owner",
+            "annotation_owner_username",
             "file_url",
             "instrument_usage_ids",
             "order",
