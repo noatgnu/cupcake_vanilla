@@ -229,6 +229,7 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
+    "ccc.idempotency.middleware.IdempotencyKeyMiddleware",
 ]
 
 # Performance optimizations for embedded environment
