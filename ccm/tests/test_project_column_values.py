@@ -26,7 +26,9 @@ class ProjectColumnValuesTests(APITestCase):
     def annotation(self, project, owner, value, *, scratched=False, hidden=False, staff_only=False):
         session = Session.objects.create(owner=owner, name=value, unique_id=uuid4())
         project.sessions.add(session)
-        annotation = Annotation.objects.create(owner=owner, annotation=value, annotation_type="text", scratched=scratched)
+        annotation = Annotation.objects.create(
+            owner=owner, annotation=value, annotation_type="text", scratched=scratched
+        )
         table = self.table(owner, value)
         MetadataColumn.objects.filter(metadata_table=table).update(hidden=hidden, staff_only=staff_only)
         SessionAnnotation.objects.create(session=session, annotation=annotation, metadata_table=table)
@@ -61,7 +63,6 @@ class ProjectColumnValuesTests(APITestCase):
         )
         self.assertEqual(job_response.status_code, 200, job_response.data)
         self.assertEqual(job_response.data, response.data)
-
 
     def test_hidden_and_scratched_values_are_excluded_but_staff_only_values_are_readable(self):
         job = InstrumentJob.objects.create(user=self.user, project=self.project)
