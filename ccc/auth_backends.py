@@ -2,7 +2,9 @@
 Custom authentication backends for CUPCAKE Core.
 """
 
+import hmac
 import logging
+import re
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -14,6 +16,7 @@ from requests_oauthlib import OAuth2Session
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
+ORCID_ID_PATTERN = re.compile(r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$")
 
 
 class ORCIDOAuth2Backend(BaseBackend):
@@ -42,6 +45,10 @@ class ORCIDOAuth2Backend(BaseBackend):
         verify_token = credentials.get("verify_token", True)
 
         if not orcid_token or not orcid_id:
+            return None
+
+        if not isinstance(orcid_id, str) or not ORCID_ID_PATTERN.match(orcid_id):
+            logger.warning("Rejected malformed ORCID ID")
             return None
 
         try:
@@ -82,33 +89,51 @@ class ORCIDOAuth2Backend(BaseBackend):
 
     def _get_orcid_user_data(self, token, orcid_id):
         """
-        Fetch user data from ORCID API using access token.
-
-        Args:
-            token: OAuth2 access token
-            orcid_id: ORCID identifier
-
-        Returns:
-            Dict containing user data or None if failed
+        Verify that the OAuth2 access token belongs to orcid_id via ORCID's OIDC userinfo endpoint,
+        then fetch verified profile information.
         """
-        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        if not ORCID_ID_PATTERN.match(str(orcid_id)):
+            return None
 
-        # Use sandbox or production based on settings
-        base_url = getattr(settings, "ORCID_BASE_URL", "https://sandbox.orcid.org")
-        api_url = f"{base_url}/v3.0/{orcid_id}/person"
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        base_url = getattr(settings, "ORCID_BASE_URL", "https://sandbox.orcid.org").rstrip("/")
+        userinfo_url = f"{base_url}/oauth/userinfo"
 
         try:
-            response = requests.get(api_url, headers=headers, timeout=10)
+            userinfo_response = requests.get(userinfo_url, headers=headers, timeout=10, allow_redirects=False)
+            if userinfo_response.status_code != 200:
+                logger.warning(f"ORCID userinfo returned status {userinfo_response.status_code}")
+                return None
+            userinfo = userinfo_response.json()
+            token_subject = str(userinfo.get("sub") or "")
+            if not token_subject or not hmac.compare_digest(token_subject, orcid_id):
+                logger.warning("ORCID token subject does not match claimed ORCID ID")
+                return None
+        except (requests.RequestException, ValueError) as e:
+            logger.error(f"Error verifying ORCID token via userinfo: {e}")
+            return None
+
+        given_name = str(userinfo.get("given_name") or "")
+        family_name = str(userinfo.get("family_name") or "")
+        full_name = str(userinfo.get("name") or f"{given_name} {family_name}".strip() or f"ORCID User {orcid_id}")
+        fallback_email = f'{orcid_id.replace("-", "")}@orcid.org'
+
+        api_url = f"{base_url}/v3.0/{orcid_id}/person"
+        try:
+            response = requests.get(api_url, headers=headers, timeout=10, allow_redirects=False)
             if response.status_code == 200:
                 data = response.json()
                 return self._extract_user_info(data, orcid_id)
-            else:
-                logger.warning(f"ORCID API returned status {response.status_code}")
-                return None
+        except (requests.RequestException, ValueError) as e:
+            logger.error(f"Error fetching ORCID person data: {e}")
 
-        except requests.RequestException as e:
-            logger.error(f"Error fetching ORCID data: {e}")
-            return None
+        return {
+            "orcid_id": orcid_id,
+            "first_name": given_name,
+            "last_name": family_name,
+            "email": fallback_email,
+            "full_name": full_name,
+        }
 
     def _extract_user_info(self, orcid_data, orcid_id):
         """
@@ -128,15 +153,15 @@ class ORCIDOAuth2Backend(BaseBackend):
             given_names = name_data.get("given-names", {}).get("value", "") if name_data.get("given-names") else ""
             family_name = name_data.get("family-name", {}).get("value", "") if name_data.get("family-name") else ""
 
-            # Extract email (if available and public)
-            emails = orcid_data.get("emails", {}).get("email", [])
+            # Extract verified email only
+            emails = [e for e in orcid_data.get("emails", {}).get("email", []) if e.get("verified") is True]
             primary_email = None
             for email in emails:
                 if email.get("primary", False):
                     primary_email = email.get("email")
                     break
 
-            # If no primary email, use first available
+            # If no primary verified email, use first verified email
             if not primary_email and emails:
                 primary_email = emails[0].get("email")
 
@@ -160,41 +185,34 @@ class ORCIDOAuth2Backend(BaseBackend):
 
     def _get_or_create_user(self, user_data):
         """
-        Get existing user or create new one based on ORCID ID.
-
-        Args:
-            user_data: Dict containing user information from ORCID
-
-        Returns:
-            User object
+        Get existing user or create new one based on verified ORCID link or ORCID username.
+        Never hijacks an existing local user by email collision and rejects inactive accounts.
         """
+        from ccc.models import UserOrcidProfile
+
         orcid_id = user_data["orcid_id"]
 
-        # Try to find existing user by ORCID ID stored in username or a custom field
-        # First check if user exists with ORCID ID as username
+        linked_profile = (
+            UserOrcidProfile.objects.select_related("user")
+            .filter(orcid_id=orcid_id, verified=True)
+            .first()
+        )
+        if linked_profile is not None:
+            user = linked_profile.user
+            if not user.is_active:
+                return None
+            self._update_user_from_orcid(user, user_data)
+            return user
+
         try:
             user = User.objects.get(username=orcid_id)
-            # Update user data if needed
+            if not user.is_active:
+                return None
             self._update_user_from_orcid(user, user_data)
             return user
         except User.DoesNotExist:
             pass
 
-        # Try to find by email if available
-        email = user_data.get("email")
-        if email and "@orcid.org" not in email:  # Don't match fallback emails
-            try:
-                user = User.objects.get(email=email)
-                # Update ORCID ID in username if not set
-                if user.username != orcid_id:
-                    user.username = orcid_id
-                    user.save()
-                self._update_user_from_orcid(user, user_data)
-                return user
-            except User.DoesNotExist:
-                pass
-
-        # Create new user
         user = User.objects.create_user(
             username=orcid_id,
             email=user_data["email"],

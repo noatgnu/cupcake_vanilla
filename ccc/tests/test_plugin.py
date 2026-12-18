@@ -652,11 +652,21 @@ class PluginConsumerTest(TestCase):
 
     def test_handle_subscription_lab_group_adds_group(self):
         consumer = self._build_consumer(user_id=1)
+        consumer.lab_groups = [9]
         data = self._make_subscription_message(plugin_id=2, scope="lab_group", lab_group_id=9)
 
         asyncio.run(consumer.handle_subscription(data))
 
         consumer.channel_layer.group_add.assert_called_once_with("plugin__2__lab_group_9", "test-channel")
+
+    def test_handle_subscription_lab_group_non_member_does_nothing(self):
+        consumer = self._build_consumer(user_id=1)
+        consumer.lab_groups = [3]
+        data = self._make_subscription_message(plugin_id=2, scope="lab_group", lab_group_id=9)
+
+        asyncio.run(consumer.handle_subscription(data))
+
+        consumer.channel_layer.group_add.assert_not_called()
 
     def test_handle_subscription_lab_group_missing_id_does_nothing(self):
         consumer = self._build_consumer(user_id=1)

@@ -419,6 +419,10 @@ class WebRTCSignalConsumer(AsyncWebsocketConsumer):
             await self.send_error("Missing to_peer_id or sdp")
             return
 
+        if not await self.is_peer_in_session(self.session_id, to_peer_id):
+            await self.send_error("Target peer is not in this session")
+            return
+
         await self.store_signal(self.session_id, self.peer_id, to_peer_id, "offer", sdp)
 
         await self.channel_layer.group_send(
@@ -447,6 +451,10 @@ class WebRTCSignalConsumer(AsyncWebsocketConsumer):
             await self.send_error("Missing to_peer_id or sdp")
             return
 
+        if not await self.is_peer_in_session(self.session_id, to_peer_id):
+            await self.send_error("Target peer is not in this session")
+            return
+
         await self.store_signal(self.session_id, self.peer_id, to_peer_id, "answer", sdp)
 
         await self.channel_layer.group_send(
@@ -473,6 +481,10 @@ class WebRTCSignalConsumer(AsyncWebsocketConsumer):
 
         if not to_peer_id or not candidate:
             await self.send_error("Missing to_peer_id or candidate")
+            return
+
+        if not await self.is_peer_in_session(self.session_id, to_peer_id):
+            await self.send_error("Target peer is not in this session")
             return
 
         await self.store_signal(self.session_id, self.peer_id, to_peer_id, "ice_candidate", candidate)
@@ -703,6 +715,21 @@ class WebRTCSignalConsumer(AsyncWebsocketConsumer):
         from .models import WebRTCSession
 
         return WebRTCSession.objects.filter(id=session_id).exists()
+
+    @staticmethod
+    def _peer_in_session(session_id, peer_id):
+        """Return True if peer_id belongs to session_id."""
+        from .models import WebRTCPeer
+
+        try:
+            return WebRTCPeer.objects.filter(id=peer_id, session_id=session_id).exists()
+        except (ValueError, TypeError):
+            return False
+
+    @database_sync_to_async
+    def is_peer_in_session(self, session_id, peer_id):
+        """Check whether target peer_id belongs to session_id to prevent cross-session signal injection."""
+        return self._peer_in_session(session_id, peer_id)
 
     @database_sync_to_async
     def check_session_access(self, session_id, user):

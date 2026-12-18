@@ -106,6 +106,19 @@ class NotificationConsumer(AsyncWebsocketConsumer):
         if subscription_type == "metadata_table_updates":
             table_id = data.get("table_id")
             if table_id:
+                can_view = await self.can_view_metadata_table(table_id)
+                if not can_view:
+                    await self.send(
+                        text_data=json.dumps(
+                            {
+                                "type": "subscription.denied",
+                                "subscription_type": subscription_type,
+                                "table_id": table_id,
+                                "error": "Access denied",
+                            }
+                        )
+                    )
+                    return
                 group_name = f"metadata_table_{table_id}"
                 await self.channel_layer.group_add(group_name, self.channel_name)
                 await self.send(
@@ -169,8 +182,27 @@ class NotificationConsumer(AsyncWebsocketConsumer):
         if scope == "user":
             return f"plugin__{plugin_id}__user_{self.user.id}"
         if scope == "lab_group" and data.get("lab_group_id"):
-            return f"plugin__{plugin_id}__lab_group_{data['lab_group_id']}"
+            try:
+                lab_group_id = int(data["lab_group_id"])
+            except (TypeError, ValueError):
+                return None
+            is_staff = bool(getattr(self.user, "is_staff", False) is True)
+            user_groups = set(getattr(self, "lab_groups", []))
+            if not is_staff and lab_group_id not in user_groups:
+                return None
+            return f"plugin__{plugin_id}__lab_group_{lab_group_id}"
         return None
+
+    @database_sync_to_async
+    def can_view_metadata_table(self, table_id):
+        """Return True only if the connected user has view permission on MetadataTable table_id."""
+        try:
+            from ccv.models import MetadataTable
+
+            table = MetadataTable.objects.get(id=table_id)
+            return bool(table.can_view(self.user))
+        except Exception:
+            return False
 
     async def notification_message(self, event):
         """Handle notification messages sent to groups."""

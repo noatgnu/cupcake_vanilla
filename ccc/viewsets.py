@@ -34,7 +34,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.parsers import MultiPartParser
@@ -138,6 +138,34 @@ from .serializers import (
 from .tasks import run_backup as run_backup_task
 
 logger = logging.getLogger(__name__)
+
+
+def _revoke_user_refresh_tokens(user):
+    """Blacklist all outstanding SimpleJWT refresh tokens for user after password changes."""
+    try:
+        from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+
+        for token in OutstandingToken.objects.filter(user=user):
+            BlacklistedToken.objects.get_or_create(token=token)
+    except Exception:
+        logger.debug("Could not blacklist refresh tokens for user %s", user.pk)
+
+
+def _safe_disposition_filename(name):
+    """Strip quotes and CR/LF characters from a filename used in Content-Disposition headers."""
+    cleaned = os.path.basename(str(name or "download")).replace("\r", "").replace("\n", "").replace('"', "_")
+    return cleaned or "download"
+
+
+def _write_private_bytes(path, data):
+    """Write sensitive bytes to path with 0o600 permissions."""
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.chmod(str(path), 0o600)
+    except OSError:
+        pass
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
 
 
 class SiteConfigViewSet(viewsets.ModelViewSet, FilterMixin):
@@ -439,6 +467,18 @@ class LabGroupViewSet(viewsets.ModelViewSet, FilterMixin):
 
             return LabGroup.objects.filter(id__in=accessible_groups).distinct()
 
+    def perform_update(self, serializer):
+        """Only staff, creators, or group managers may modify a lab group."""
+        if not serializer.instance.can_manage(self.request.user):
+            raise PermissionDenied("You don't have permission to manage this lab group")
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        """Only staff or the group creator may delete a lab group."""
+        if not (self.request.user.is_staff or instance.is_creator(self.request.user)):
+            raise PermissionDenied("You don't have permission to delete this lab group")
+        instance.delete()
+
     @extend_schema(tags=["lab-groups"], responses=LabGroupSerializer(many=True))
     @action(detail=False, methods=["get"])
     def my_groups(self, request):
@@ -724,6 +764,38 @@ class LabGroupInvitationViewSet(viewsets.ModelViewSet, FilterMixin):
     filterset_fields = ["lab_group", "status", "invited_email"]
     search_fields = ["invited_email", "lab_group__name"]
 
+    def get_queryset(self):
+        """Restrict invitations to those addressed to the user or belonging to groups they manage."""
+        user = self.request.user
+        if user.is_staff:
+            return LabGroupInvitation.objects.all()
+        managed_ids = LabGroupPermission.objects.filter(user=user, can_manage=True).values_list(
+            "lab_group_id", flat=True
+        )
+        query = Q(inviter=user) | Q(lab_group__creator=user) | Q(lab_group_id__in=managed_ids)
+        if user.email:
+            query |= Q(invited_email__iexact=user.email)
+        return LabGroupInvitation.objects.filter(query).distinct()
+
+    def perform_create(self, serializer):
+        """Only users permitted to invite to the lab group may create invitations."""
+        lab_group = serializer.validated_data.get("lab_group")
+        if lab_group is None or not lab_group.can_invite(self.request.user):
+            raise PermissionDenied("You don't have permission to invite users to this lab group")
+        serializer.save()
+
+    def perform_update(self, serializer):
+        """Only group managers may update invitations."""
+        if not serializer.instance.lab_group.can_manage(self.request.user):
+            raise PermissionDenied("You don't have permission to manage this lab group")
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        """Only group managers may delete invitations."""
+        if not instance.lab_group.can_manage(self.request.user):
+            raise PermissionDenied("You don't have permission to manage this lab group")
+        instance.delete()
+
     @extend_schema(tags=["lab-groups"], responses=LabGroupInvitationSerializer(many=True))
     @action(detail=False, methods=["get"], permission_classes=[IsAuthenticated], pagination_class=None)
     def my_pending_invitations(self, request):
@@ -894,28 +966,55 @@ class UserManagementViewSet(viewsets.ModelViewSet, FilterMixin):
         )
 
     def update(self, request, *args, **kwargs):
-        """Disable default update - use custom actions instead."""
-        if self.request.user.is_authenticated:
-            if self.request.user.is_staff:
-                return super().update(request, *args, **kwargs)
+        """Allow staff updates while preventing non-superusers from modifying superusers or granting superuser."""
+        if self.request.user.is_authenticated and self.request.user.is_staff:
+            target = self.get_object()
+            if not self.request.user.is_superuser:
+                if target.is_superuser:
+                    return Response(
+                        {"error": "Only superusers can modify superuser accounts"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+                if "is_superuser" in request.data and str(request.data.get("is_superuser")).lower() in ("true", "1"):
+                    return Response(
+                        {"error": "Only superusers can grant superuser privileges"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+            return super().update(request, *args, **kwargs)
         return Response(
             {"error": "Use /users/update_profile/ to update user profiles"}, status=status.HTTP_405_METHOD_NOT_ALLOWED
         )
 
     def partial_update(self, request, *args, **kwargs):
-        """Disable default partial update - use custom actions instead."""
-        if self.request.user.is_authenticated:
-            if self.request.user.is_staff:
-                return super().partial_update(request, *args, **kwargs)
+        """Allow staff partial updates while preventing privilege escalation to superuser."""
+        if self.request.user.is_authenticated and self.request.user.is_staff:
+            target = self.get_object()
+            if not self.request.user.is_superuser:
+                if target.is_superuser:
+                    return Response(
+                        {"error": "Only superusers can modify superuser accounts"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+                if "is_superuser" in request.data and str(request.data.get("is_superuser")).lower() in ("true", "1"):
+                    return Response(
+                        {"error": "Only superusers can grant superuser privileges"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+            return super().partial_update(request, *args, **kwargs)
         return Response(
             {"error": "Use /users/update_profile/ to update user profiles"}, status=status.HTTP_405_METHOD_NOT_ALLOWED
         )
 
     def destroy(self, request, *args, **kwargs):
-        """Disable default delete - admin should use Django admin for user deletion."""
-        if self.request.user.is_authenticated:
-            if self.request.user.is_staff:
-                return super().destroy(request, *args, **kwargs)
+        """Allow staff deletion while protecting superuser accounts from non-superusers."""
+        if self.request.user.is_authenticated and self.request.user.is_staff:
+            target = self.get_object()
+            if target.is_superuser and not self.request.user.is_superuser:
+                return Response(
+                    {"error": "Only superusers can delete superuser accounts"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            return super().destroy(request, *args, **kwargs)
         return Response(
             {"error": "User deletion should be done through Django admin interface"},
             status=status.HTTP_405_METHOD_NOT_ALLOWED,
@@ -924,14 +1023,18 @@ class UserManagementViewSet(viewsets.ModelViewSet, FilterMixin):
     @extend_schema(
         tags=["users"],
         request=UserCreateSerializer,
-        responses={201: UserMessageSerializer, 400: FieldErrorsSerializer, 500: ErrorSerializer},
+        responses={201: UserMessageSerializer, 400: FieldErrorsSerializer, 403: ErrorSerializer, 500: ErrorSerializer},
     )
     @action(detail=False, methods=["post"], permission_classes=[IsAdminUser])
     def admin_create(self, request):
         """
         Admin-only endpoint to create new users.
-        Only users with admin/staff privileges can access this endpoint.
+        Only users with admin/staff privileges can access this endpoint; creating a superuser requires superuser.
         """
+        if not request.user.is_superuser and str(request.data.get("is_superuser", "")).lower() in ("true", "1"):
+            return Response(
+                {"error": "Only superusers can create superuser accounts"}, status=status.HTTP_403_FORBIDDEN
+            )
         serializer = UserCreateSerializer(data=request.data)
         if serializer.is_valid():
             try:
@@ -1094,9 +1197,9 @@ class UserManagementViewSet(viewsets.ModelViewSet, FilterMixin):
                 if hasattr(request.user, "orcid_profile"):
                     return Response({"error": "User already has an ORCID linked"}, status=status.HTTP_400_BAD_REQUEST)
 
-                # Create ORCID profile
+                # Create ORCID profile (manual linking is unverified until OAuth completes)
                 orcid_profile = UserOrcidProfile.objects.create(
-                    user=request.user, orcid_id=orcid_id, verified=True  # Set to True for manual linking
+                    user=request.user, orcid_id=orcid_id, verified=False
                 )
 
                 profile_serializer = UserOrcidProfileSerializer(orcid_profile)
@@ -1240,7 +1343,8 @@ class UserManagementViewSet(viewsets.ModelViewSet, FilterMixin):
         serializer = PasswordChangeSerializer(data=request.data, context={"request": request})
         if serializer.is_valid():
             try:
-                serializer.save()
+                user = serializer.save()
+                _revoke_user_refresh_tokens(user)
                 return Response({"message": "Password changed successfully"}, status=status.HTTP_200_OK)
             except Exception as e:
                 return Response(
@@ -1450,6 +1554,12 @@ The Team
         if not request.user.is_staff:
             return Response({"error": "Admin privileges required"}, status=status.HTTP_403_FORBIDDEN)
 
+        target_user = User.objects.filter(pk=pk).first()
+        if target_user and target_user.is_superuser and not request.user.is_superuser:
+            return Response(
+                {"error": "Only superusers can reset a superuser password"}, status=status.HTTP_403_FORBIDDEN
+            )
+
         # Add user_id to request data
         data = request.data.copy()
         data["user_id"] = pk
@@ -1458,6 +1568,7 @@ The Team
         if serializer.is_valid():
             try:
                 user = serializer.save()
+                _revoke_user_refresh_tokens(user)
                 return Response(
                     {"message": f"Password reset successfully for user: {user.username}"}, status=status.HTTP_200_OK
                 )
@@ -1473,7 +1584,7 @@ The Team
         request=PasswordResetRequestSerializer,
         responses={200: ActionMessageSerializer, 400: FieldErrorsSerializer, 500: ErrorSerializer},
     )
-    @action(detail=False, methods=["post"])
+    @action(detail=False, methods=["post"], permission_classes=[AllowAny])
     def request_password_reset(self, request):
         """
         Request password reset via email.
@@ -1539,7 +1650,7 @@ The Team
         request=PasswordResetConfirmSerializer,
         responses={200: ActionMessageSerializer, 400: ErrorOrFieldErrors, 500: ErrorSerializer},
     )
-    @action(detail=False, methods=["post"])
+    @action(detail=False, methods=["post"], permission_classes=[AllowAny])
     def confirm_password_reset(self, request):
         """
         Confirm password reset with token.
@@ -1563,6 +1674,7 @@ The Team
                 # Reset password
                 user.set_password(new_password)
                 user.save()
+                _revoke_user_refresh_tokens(user)
 
                 return Response({"message": "Password reset successfully"}, status=status.HTTP_200_OK)
             else:
@@ -1612,6 +1724,18 @@ class AnnotationFolderViewSet(viewsets.ModelViewSet, FilterMixin):
         """Set owner and default values on folder creation."""
         serializer.save(owner=self.request.user, resource_type="file")
 
+    def perform_update(self, serializer):
+        """Require edit permission on the folder."""
+        if not serializer.instance.can_edit(self.request.user):
+            raise PermissionDenied("You don't have permission to modify this folder")
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        """Require delete permission on the folder."""
+        if not instance.can_delete(self.request.user):
+            raise PermissionDenied("You don't have permission to delete this folder")
+        instance.delete()
+
     @extend_schema(tags=["annotations"], responses={200: FolderContentsSerializer, 403: ErrorSerializer})
     @action(detail=True, methods=["get"])
     def children(self, request, pk=None):
@@ -1625,12 +1749,16 @@ class AnnotationFolderViewSet(viewsets.ModelViewSet, FilterMixin):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Get child folders
-        child_folders = folder.child_folders.filter(is_active=True)
-        folder_serializer = AnnotationFolderSerializer(child_folders, many=True, context={"request": request})
+        user = request.user
+        visibility_q = Q(owner=user) | Q(visibility="public") | (Q(visibility="group") & Q(lab_group__members=user))
 
-        # Get annotations in this folder
+        child_folders = folder.child_folders.filter(is_active=True)
         annotations = folder.annotations.filter(is_active=True)
+        if not user.is_staff:
+            child_folders = child_folders.filter(visibility_q).distinct()
+            annotations = annotations.filter(visibility_q).distinct()
+
+        folder_serializer = AnnotationFolderSerializer(child_folders, many=True, context={"request": request})
         annotation_serializer = AnnotationSerializer(annotations, many=True, context={"request": request})
 
         return Response(
@@ -1726,6 +1854,18 @@ class AnnotationViewSet(viewsets.ModelViewSet, FilterMixin):
     def perform_create(self, serializer):
         """Set owner and default values on annotation creation."""
         serializer.save(owner=self.request.user, resource_type="file")
+
+    def perform_update(self, serializer):
+        """Require edit permission on the annotation."""
+        if not serializer.instance.can_edit(self.request.user):
+            raise PermissionDenied("You don't have permission to modify this annotation")
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        """Require delete permission on the annotation."""
+        if not instance.can_delete(self.request.user):
+            raise PermissionDenied("You don't have permission to delete this annotation")
+        instance.delete()
 
     @extend_schema(
         tags=["annotations"],
@@ -1887,13 +2027,15 @@ class AnnotationViewSet(viewsets.ModelViewSet, FilterMixin):
                 file_content = f.read()
 
             response = HttpResponse(file_content, content_type="application/octet-stream")
-            response["Content-Disposition"] = f'attachment; filename="{os.path.basename(annotation.file.name)}"'
+            safe_name = _safe_disposition_filename(annotation.file.name)
+            response["Content-Disposition"] = f'attachment; filename="{safe_name}"'
             response["Content-Encoding"] = "identity"
         else:
             response = HttpResponse()
             response["X-Accel-Redirect"] = f"/internal/media/{annotation.file.name}"
             response["Content-Type"] = "application/octet-stream"
-            response["Content-Disposition"] = f'attachment; filename="{os.path.basename(annotation.file.name)}"'
+            safe_name = _safe_disposition_filename(annotation.file.name)
+            response["Content-Disposition"] = f'attachment; filename="{safe_name}"'
             response["Cache-Control"] = "private, max-age=300"
             response["X-Content-Type-Options"] = "nosniff"
             response["X-Download-Options"] = "noopen"
@@ -1951,6 +2093,58 @@ class ResourcePermissionViewSet(viewsets.ModelViewSet):
 
         # Regular users can only see permissions they granted or that affect them
         return queryset.filter(models.Q(granted_by=user) | models.Q(user=user))
+
+    def _require_resource_manage_access(self, user, content_type, object_id):
+        """Verify that user is authorized to grant, alter, or revoke permissions on the target resource."""
+        if user.is_staff or user.is_superuser:
+            return
+        model_class = content_type.model_class() if content_type else None
+        if model_class is None:
+            raise ValidationError({"resource_content_type": "Invalid resource content type."})
+        target = model_class.objects.filter(pk=object_id).first()
+        if target is None:
+            raise ValidationError({"resource_object_id": "Target resource does not exist."})
+        if callable(getattr(target, "can_manage", None)) and target.can_manage(user):
+            return
+        if getattr(target, "owner_id", None) == user.pk or getattr(target, "user_id", None) == user.pk:
+            return
+        has_admin_grant = ResourcePermission.objects.filter(
+            user=user,
+            resource_content_type=content_type,
+            resource_object_id=object_id,
+            role="admin",
+        ).exists()
+        if has_admin_grant:
+            return
+        raise PermissionDenied("You do not have permission to manage access for this resource.")
+
+    def perform_create(self, serializer):
+        """Require ownership or admin privileges on the target resource before granting access."""
+        self._require_resource_manage_access(
+            self.request.user,
+            serializer.validated_data.get("resource_content_type"),
+            serializer.validated_data.get("resource_object_id"),
+        )
+        serializer.save()
+
+    def perform_update(self, serializer):
+        """Require manage access on both existing and updated target resources; block recipient self-escalation."""
+        instance = serializer.instance
+        self._require_resource_manage_access(
+            self.request.user, instance.resource_content_type, instance.resource_object_id
+        )
+        new_ct = serializer.validated_data.get("resource_content_type", instance.resource_content_type)
+        new_oid = serializer.validated_data.get("resource_object_id", instance.resource_object_id)
+        if new_ct != instance.resource_content_type or new_oid != instance.resource_object_id:
+            self._require_resource_manage_access(self.request.user, new_ct, new_oid)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        """Require manage access on the target resource before revoking a permission."""
+        self._require_resource_manage_access(
+            self.request.user, instance.resource_content_type, instance.resource_object_id
+        )
+        instance.delete()
 
 
 class DeletionLogViewSet(viewsets.ReadOnlyModelViewSet):
@@ -2173,8 +2367,9 @@ class ApplianceViewSet(viewsets.ViewSet):
             return "destination is required"
         if not os.path.isabs(destination):
             return "destination must be an absolute path"
-        resolved = os.path.normpath(destination)
-        if not any(resolved.startswith(prefix) for prefix in _BACKUP_ALLOWED_PREFIXES):
+        resolved = Path(os.path.normpath(destination))
+        allowed_roots = [Path(prefix.rstrip("/")) for prefix in _BACKUP_ALLOWED_PREFIXES]
+        if not any(resolved == root or resolved.is_relative_to(root) for root in allowed_roots):
             allowed = ", ".join(_BACKUP_ALLOWED_PREFIXES)
             return f"destination must be under one of: {allowed}"
         return None
@@ -2458,11 +2653,15 @@ class ApplianceViewSet(viewsets.ViewSet):
                 return f"phase2Auth must be one of: {', '.join(_VALID_PHASE2_METHODS)}"
 
         if eap_method == "tls":
+            cert_root = _WIFI_CERT_DIR.resolve()
             for field in ("clientCertFilename", "clientKeyFilename"):
                 name = config.get(field, "").strip()
                 if not name:
                     return f"{field} is required for EAP-TLS"
-                if not (_WIFI_CERT_DIR / name).exists():
+                if "/" in name or "\\" in name or ".." in name or Path(name).name != name:
+                    return f"{field} contains invalid path characters"
+                candidate = (_WIFI_CERT_DIR / name).resolve()
+                if candidate.parent != cert_root or not candidate.exists():
                     return f"{field} not found; upload the certificate first"
 
         return None
@@ -2485,7 +2684,7 @@ class ApplianceViewSet(viewsets.ViewSet):
             return Response({"error": error}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            _WIFI_CONFIG_PATH.write_text(json.dumps(config, indent=2))
+            _write_private_bytes(_WIFI_CONFIG_PATH, json.dumps(config, indent=2).encode("utf-8"))
         except Exception as e:
             return Response({"error": f"Could not save config: {e}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -2550,7 +2749,7 @@ class ApplianceViewSet(viewsets.ViewSet):
         try:
             _WIFI_CERT_DIR.mkdir(parents=True, exist_ok=True)
             dest = _WIFI_CERT_DIR / filename
-            dest.write_bytes(content)
+            _write_private_bytes(dest, content)
         except Exception as e:
             return Response({"error": f"Could not save certificate: {e}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -2571,6 +2770,8 @@ class ApplianceViewSet(viewsets.ViewSet):
             return Response({"error": "Invalid plugin name"}, status=status.HTTP_400_BAD_REQUEST)
         if not source:
             return Response({"error": "source is required"}, status=status.HTTP_400_BAD_REQUEST)
+        if _SHELL_UNSAFE.search(source) or source.lower().startswith(("file://", "gopher://", "ftp://")):
+            return Response({"error": "Invalid plugin source"}, status=status.HTTP_400_BAD_REQUEST)
         try:
             result = self._send_plugin_command({"command": "install", "name": name, "source": source})
         except OSError as e:

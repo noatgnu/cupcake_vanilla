@@ -21,9 +21,11 @@ logger = logging.getLogger(__name__)
 
 
 def _get_user_from_device_token(token_string):
-    """Get user from a DeviceToken."""
+    """Get active user from a DeviceToken."""
     try:
-        token = DeviceToken.objects.select_related("user").get(token=token_string, enabled=True)
+        token = DeviceToken.objects.select_related("user").get(
+            token=token_string, enabled=True, user__is_active=True
+        )
     except DeviceToken.DoesNotExist:
         return None
     if token.is_expired():
@@ -131,8 +133,9 @@ class DemoModeMiddleware:
         if request.path.startswith("/api/v1/auth/"):
             return self.get_response(request)
 
-        if request.user.is_authenticated:
-            if request.user.username != settings.DEMO_USER_USERNAME:
+        user = request.user if request.user.is_authenticated else self._resolve_api_user(request)
+        if user is not None and user.is_authenticated:
+            if user.username != settings.DEMO_USER_USERNAME:
                 return JsonResponse(
                     {
                         "detail": "Demo mode is active. Only the demo user can access this application.",
@@ -152,3 +155,20 @@ class DemoModeMiddleware:
         response = self.get_response(request)
         response["X-Demo-Mode"] = "true"
         return response
+
+    @staticmethod
+    def _resolve_api_user(request):
+        """Resolve JWT or DeviceToken users before DRF view dispatch so DemoModeMiddleware cannot be bypassed."""
+        from rest_framework.exceptions import APIException
+        from rest_framework_simplejwt.authentication import JWTAuthentication
+
+        from ccc.device_token.auth import DeviceTokenAuthentication
+
+        for authenticator in (DeviceTokenAuthentication(), JWTAuthentication()):
+            try:
+                result = authenticator.authenticate(request)
+            except APIException:
+                return None
+            if result is not None:
+                return result[0]
+        return None

@@ -22,7 +22,14 @@ from ccc.api_schema import (
     PluginWithTokenSerializer,
 )
 from ccc.plugin.auth import PluginTokenAuthentication
-from ccc.plugin.connection import PluginConnectionError, declared_calls, forward, ping, verify_connection
+from ccc.plugin.connection import (
+    PluginConnectionError,
+    declared_calls,
+    forward,
+    ping,
+    validate_plugin_base_url,
+    verify_connection,
+)
 from ccc.plugin.model import Plugin
 from ccc.plugin.permissions import IsPluginAuthenticated
 from ccc.plugin.serializer import PluginSerializer
@@ -82,7 +89,16 @@ class PluginViewSet(viewsets.ModelViewSet):
         """Map actions to their required permission classes."""
         if getattr(self, "action", None) in ("startup", "push", "report_progress"):
             return [IsPluginAuthenticated()]
-        if self.action in ("destroy", "partial_update", "register", "reset_token", "broadcast", "check_connection"):
+        if self.action in (
+            "create",
+            "update",
+            "destroy",
+            "partial_update",
+            "register",
+            "reset_token",
+            "broadcast",
+            "check_connection",
+        ):
             return [permissions.IsAdminUser()]
         return [permissions.IsAuthenticated()]
 
@@ -107,6 +123,13 @@ class PluginViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        base_url = request.data.get("base_url", "")
+        if base_url:
+            try:
+                validate_plugin_base_url(base_url)
+            except PluginConnectionError as error:
+                return Response({"error": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+
         plugin, created = Plugin.objects.update_or_create(
             name=name,
             defaults={
@@ -114,7 +137,7 @@ class PluginViewSet(viewsets.ModelViewSet):
                 "version": version,
                 "description": request.data.get("description", ""),
                 "manifest_cache": request.data.get("manifest", {}),
-                "base_url": request.data.get("base_url", ""),
+                "base_url": base_url,
                 "is_active": True,
                 "lifecycle_status": Plugin.LIFECYCLE_INSTALLING,
                 "progress_message": "Installing",
@@ -140,6 +163,10 @@ class PluginViewSet(viewsets.ModelViewSet):
                 {"error": "base_url is required: the backend checks the connection to the plugin at it"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        try:
+            validate_plugin_base_url(base_url)
+        except PluginConnectionError as error:
+            return Response({"error": str(error)}, status=status.HTTP_400_BAD_REQUEST)
         manifest = request.data.get("manifest", {})
 
         update_fields = ["base_url", "updated_at"]

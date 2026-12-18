@@ -325,6 +325,7 @@ class LabGroupInvitationSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id",
             "inviter",
+            "status",
             "invitation_token",
             "expires_at",
             "responded_at",
@@ -581,7 +582,26 @@ class AccountMergeRequestSerializer(serializers.ModelSerializer):
             "updated_at",
             "completed_at",
         ]
-        read_only_fields = ["id", "requested_by", "created_at", "updated_at", "completed_at"]
+        read_only_fields = [
+            "id",
+            "requested_by",
+            "status",
+            "reviewed_by",
+            "admin_notes",
+            "created_at",
+            "updated_at",
+            "completed_at",
+        ]
+
+    def validate(self, data):
+        """Ensure non-staff users can only request merges involving their own account."""
+        request = self.context.get("request")
+        if request and request.user and not request.user.is_staff:
+            primary = data.get("primary_user")
+            duplicate = data.get("duplicate_user")
+            if request.user not in (primary, duplicate):
+                raise serializers.ValidationError("You can only request an account merge involving your own account.")
+        return data
 
     def create(self, validated_data):
         """Create merge request with current user as requester."""
@@ -844,6 +864,7 @@ class AnnotationFolderSerializer(serializers.ModelSerializer):
             "can_delete",
         ]
         read_only_fields = [
+            "owner",
             "created_at",
             "updated_at",
             "full_path",
@@ -949,7 +970,7 @@ class AnnotationSerializer(serializers.ModelSerializer):
             "can_delete",
             "auto_transcribe",
         ]
-        read_only_fields = ["created_at", "updated_at", "file_url", "file_size", "folder_path", "resource_type"]
+        read_only_fields = ["owner", "created_at", "updated_at", "file_url", "file_size", "folder_path", "resource_type"]
 
     def get_file_url(self, obj) -> str | None:
         """

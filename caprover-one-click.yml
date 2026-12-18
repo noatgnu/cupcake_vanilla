@@ -13,8 +13,9 @@ services:
       POSTGRES_PORT: '5432'
       REDIS_HOST: srv-captain--$$cap_appname-redis
       REDIS_PORT: '6379'
+      REDIS_PASSWORD: $$cap_redis_password
       REDIS_DB_RQ: '3'
-      REDIS_URL: redis://srv-captain--$$cap_appname-redis:6379/0
+      REDIS_URL: redis://:$$cap_redis_password@srv-captain--$$cap_appname-redis:6379/0
       CORS_ORIGIN_WHITELIST: $$cap_cors_origins
       CSRF_TRUSTED_ORIGINS: $$cap_cors_origins
       ENABLE_RQ_TASKS: 'True'
@@ -39,7 +40,7 @@ services:
       - $$cap_appname-media:/app/media
     caproverExtra:
       containerHttpPort: '8000'
-      notExposeAsWebApp: 'false'
+      notExposeAsWebApp: 'true'
 
   $$cap_appname-worker:
     image: noatgnu/cupcake-vanilla-worker:$$cap_version
@@ -53,8 +54,9 @@ services:
       POSTGRES_PORT: '5432'
       REDIS_HOST: srv-captain--$$cap_appname-redis
       REDIS_PORT: '6379'
+      REDIS_PASSWORD: $$cap_redis_password
       REDIS_DB_RQ: '3'
-      REDIS_URL: redis://srv-captain--$$cap_appname-redis:6379/0
+      REDIS_URL: redis://:$$cap_redis_password@srv-captain--$$cap_appname-redis:6379/0
       ENABLE_RQ_TASKS: 'True'
       ENABLE_CUPCAKE_MACARON: $$cap_enable_macaron
       ENABLE_CUPCAKE_MINT_CHOCOLATE: $$cap_enable_mint_chocolate
@@ -78,8 +80,9 @@ services:
       POSTGRES_PORT: '5432'
       REDIS_HOST: srv-captain--$$cap_appname-redis
       REDIS_PORT: '6379'
+      REDIS_PASSWORD: $$cap_redis_password
       REDIS_DB_RQ: '3'
-      REDIS_URL: redis://srv-captain--$$cap_appname-redis:6379/0
+      REDIS_URL: redis://:$$cap_redis_password@srv-captain--$$cap_appname-redis:6379/0
       USE_WHISPER: 'True'
       WHISPERCPP_PATH: /app/whisper.cpp/build/bin/whisper-cli
       WHISPERCPP_DEFAULT_MODEL: /app/whisper.cpp/models/ggml-medium.bin
@@ -122,7 +125,7 @@ services:
   $$cap_appname-redis:
     image: redis:7-alpine
     command: >-
-      redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+      redis-server --appendonly yes --requirepass $$cap_redis_password --maxmemory 256mb --maxmemory-policy allkeys-lru
     volumes:
       - $$cap_appname-redis-data:/data
     caproverExtra:
@@ -150,6 +153,12 @@ caproverOneClickApp:
     - id: $$cap_pg_password
       label: PostgreSQL Password
       defaultValue: $$cap_gen_random_hex(16)
+      validRegex: /^[^\s]+$/
+
+    - id: $$cap_redis_password
+      label: Redis Password
+      description: Required password for Redis authentication on the CapRover overlay network.
+      defaultValue: $$cap_gen_random_hex(24)
       validRegex: /^[^\s]+$/
 
     - id: $$cap_allowed_hosts
@@ -218,7 +227,7 @@ caproverOneClickApp:
     - id: $$cap_orcid_base_url
       label: ORCID Base URL
       description: Use https://orcid.org for production or https://sandbox.orcid.org for testing.
-      defaultValue: https://sandbox.orcid.org
+      defaultValue: https://orcid.org
 
   instructions:
     start: >-

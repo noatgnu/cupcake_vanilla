@@ -5,7 +5,10 @@ Uses stateless signed tokens (django.core.signing.TimestampSigner) -
 no database models or cache storage required.
 """
 
+import hashlib
+
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.signing import BadSignature, SignatureExpired
 
 from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema
@@ -140,7 +143,7 @@ class ExcelLaunchClaimView(APIView):
             )
 
         try:
-            user = User.objects.get(id=payload["user_id"])
+            user = User.objects.get(id=payload["user_id"], is_active=True)
         except User.DoesNotExist:
             return Response(
                 {"detail": "User not found"},
@@ -153,6 +156,19 @@ class ExcelLaunchClaimView(APIView):
             return Response(
                 {"detail": "Table not found"},
                 status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not _user_can_access_table(user, table):
+            return Response(
+                {"detail": "You do not have access to this table"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        code_digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        if not cache.add(f"excel_launch_used_{code_digest}", "1", timeout=EXCEL_LAUNCH_MAX_AGE + 60):
+            return Response(
+                {"detail": "This launch code has already been used"},
+                status=status.HTTP_410_GONE,
             )
 
         refresh = RefreshToken.for_user(user)

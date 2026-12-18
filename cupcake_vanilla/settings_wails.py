@@ -58,7 +58,11 @@ ALLOWED_HOSTS = [
     "[::1]",
 ]
 
-CORS_ALLOW_ALL_ORIGINS = True
+CORS_ALLOW_ALL_ORIGINS = False
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$",
+    r"^wails://.*$",
+]
 CORS_ALLOW_CREDENTIALS = True
 
 DATABASES = {
@@ -198,12 +202,25 @@ CHANNEL_LAYERS = {
 
 
 def wails_websocket_origin_validator(application):
-    """Custom WebSocket origin validator that allows wails:// and localhost origins."""
+    """Allow WebSocket connections only from wails://, localhost, 127.0.0.1, or missing Origin (native clients)."""
+    from urllib.parse import urlsplit
 
-    def inner(scope, receive, send):
+    async def inner(scope, receive, send):
         if scope["type"] == "websocket":
-            pass
-        return application(scope, receive, send)
+            headers = dict(scope.get("headers") or [])
+            origin = headers.get(b"origin", b"").decode("latin-1").strip()
+            if origin:
+                parsed = urlsplit(origin)
+                allowed_scheme = parsed.scheme == "wails"
+                allowed_local = parsed.scheme in ("http", "https") and parsed.hostname in (
+                    "localhost",
+                    "127.0.0.1",
+                    "::1",
+                )
+                if not (allowed_scheme or allowed_local):
+                    await send({"type": "websocket.close", "code": 4003})
+                    return
+        return await application(scope, receive, send)
 
     return inner
 

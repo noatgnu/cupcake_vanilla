@@ -26,6 +26,14 @@ ORCID_CODE_EXPIRY = 60
 logger = logging.getLogger(__name__)
 
 
+def _orcid_is_enabled():
+    """Return True only when ORCID login is enabled in SiteConfig and OAuth credentials are configured."""
+    if not getattr(settings, "ORCID_CLIENT_ID", "") or not getattr(settings, "ORCID_CLIENT_SECRET", ""):
+        return False
+    site_config = SiteConfig.objects.first()
+    return bool(site_config and site_config.enable_orcid_login)
+
+
 def _redirect_response(url):
     """Like HttpResponseRedirect, but without its http/https/ftp-only scheme restriction — needed for the fixed `cupcake://` callback scheme."""
     response = HttpResponse(status=302)
@@ -36,6 +44,8 @@ def _redirect_response(url):
 @require_GET
 def orcid_login_initiate(request):
     """Initiate ORCID OAuth2 login. `client_type=web` (default) returns JSON for the SPA to navigate to itself; `client_type=mobile` redirects (302) straight to ORCID for a native client's ASWebAuthenticationSession."""
+    if not _orcid_is_enabled():
+        return JsonResponse({"error": "ORCID authentication is disabled"}, status=403)
     try:
         authorization_url, state = ORCIDOAuth2Helper.get_authorization_url(request)
 
@@ -75,6 +85,10 @@ def orcid_callback(request):
 
     frontend_url = settings.ORCID_MOBILE_REDIRECT_URL if client_type == "mobile" else "/#/login"
 
+    if not _orcid_is_enabled():
+        params = urlencode({"error": "ORCID authentication is disabled"})
+        return _redirect_response(f"{frontend_url}?{params}")
+
     if error:
         logger.warning(f"ORCID authentication error: {error}")
         params = urlencode({"error": f"ORCID authentication failed: {error}"})
@@ -84,8 +98,8 @@ def orcid_callback(request):
         params = urlencode({"error": "Missing required parameters"})
         return _redirect_response(f"{frontend_url}?{params}")
 
-    stored_state = request.session.get("orcid_state")
-    if not stored_state or stored_state != state:
+    stored_state = request.session.pop("orcid_state", None)
+    if not stored_state or not secrets.compare_digest(str(stored_state), str(state)):
         logger.warning("ORCID state mismatch - possible CSRF attack")
         params = urlencode({"error": "Invalid state parameter"})
         return _redirect_response(f"{frontend_url}?{params}")
@@ -180,6 +194,8 @@ def orcid_token_exchange(request):
     Useful for frontend applications that handle the OAuth flow client-side.
     Expects: {"access_token": "...", "orcid_id": "...", "remember_me": false}
     """
+    if not _orcid_is_enabled():
+        return JsonResponse({"error": "ORCID authentication is disabled"}, status=403)
     try:
         data = json.loads(request.body)
     except json.JSONDecodeError:
@@ -286,16 +302,18 @@ def exchange_auth_code(request):
 
     auth_code = data.get("auth_code")
 
-    if not auth_code:
+    if not isinstance(auth_code, str) or not auth_code:
         return JsonResponse({"error": "auth_code is required"}, status=400)
 
     cache_key = f"{ORCID_CODE_CACHE_PREFIX}{auth_code}"
+    lock_key = f"{ORCID_CODE_CACHE_PREFIX}lock_{auth_code}"
+    if not cache.add(lock_key, "1", timeout=ORCID_CODE_EXPIRY):
+        return JsonResponse({"error": "Invalid or expired auth code"}, status=401)
     token_data = cache.get(cache_key)
+    cache.delete(cache_key)
 
     if not token_data:
         return JsonResponse({"error": "Invalid or expired auth code"}, status=401)
-
-    cache.delete(cache_key)
 
     return JsonResponse(
         {

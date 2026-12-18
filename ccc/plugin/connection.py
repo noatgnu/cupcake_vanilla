@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import secrets
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.utils.crypto import salted_hmac
@@ -38,8 +40,35 @@ def sign(secret: str, message: str) -> str:
     return hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdigest()
 
 
+BLOCKED_PLUGIN_HOSTS = {
+    "169.254.169.254",
+    "169.254.170.2",
+    "metadata.google.internal",
+    "metadata",
+}
+
+
+def validate_plugin_base_url(base_url: str) -> None:
+    """Reject non-HTTP schemes, embedded credentials, and cloud-metadata/link-local addresses."""
+    parsed = urlsplit(str(base_url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise PluginConnectionError("base_url must be an http or https URL")
+    if parsed.username or parsed.password:
+        raise PluginConnectionError("base_url must not contain credentials")
+    host = parsed.hostname.lower()
+    if host in BLOCKED_PLUGIN_HOSTS:
+        raise PluginConnectionError("base_url host is not allowed")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (ip.is_link_local or ip.is_multicast or ip.is_unspecified):
+        raise PluginConnectionError("base_url IP address is not allowed")
+
+
 def plugin_url(base_url: str, path: str) -> str:
     """The address of path on the plugin at base_url."""
+    validate_plugin_base_url(base_url)
     return f"{base_url.rstrip('/')}/{path.lstrip('/')}"
 
 

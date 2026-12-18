@@ -105,6 +105,18 @@ class NotificationViewSet(viewsets.ModelViewSet):
                 raise PermissionDenied("You can only notify people in your lab groups who have not blocked you")
         serializer.save(sender=user)
 
+    def perform_update(self, serializer):
+        """Only staff can arbitrarily edit notifications; recipients should use mark_read."""
+        if not self.request.user.is_staff:
+            raise PermissionDenied("Only staff can modify notifications directly")
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        """Only staff or the notification recipient may delete a notification."""
+        if not (self.request.user.is_staff or instance.recipient_id == self.request.user.pk):
+            raise PermissionDenied("Only the recipient or staff can delete this notification")
+        instance.delete()
+
     @extend_schema(request=None, responses={200: NotificationSerializer, 403: ErrorSerializer})
     @action(detail=True, methods=["post"])
     def mark_read(self, request, pk=None):
@@ -217,6 +229,21 @@ class MessageThreadViewSet(viewsets.ModelViewSet):
         output_serializer = MessageThreadSerializer(thread, context=self.get_serializer_context())
         headers = self.get_success_headers(output_serializer.data)
         return Response(output_serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    def perform_update(self, serializer):
+        """Only the thread creator, a thread moderator, or staff may update a thread."""
+        thread = serializer.instance
+        user = self.request.user
+        is_mod = ThreadParticipant.objects.filter(thread=thread, user=user, is_moderator=True).exists()
+        if not (user.is_staff or thread.creator_id == user.pk or is_mod):
+            raise PermissionDenied("Only thread moderators or the creator can update this thread")
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        """Only the thread creator or staff may delete a thread."""
+        if not (self.request.user.is_staff or instance.creator_id == self.request.user.pk):
+            raise PermissionDenied("Only the thread creator can delete this thread")
+        instance.delete()
 
     @extend_schema(
         request=ThreadUsernameSerializer,

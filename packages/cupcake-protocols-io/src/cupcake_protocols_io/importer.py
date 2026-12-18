@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from django.db import transaction
 
@@ -111,6 +111,55 @@ def group_into_sections(steps: Iterable[Mapping[str, Any]]) -> list[ImportedSect
     return sections
 
 
+ALLOWED_PROTOCOLS_IO_HOSTS = {"protocols.io", "www.protocols.io", "doi.org", "dx.doi.org"}
+MAX_PROTOCOLS_IO_HTML_BYTES = 2 * 1024 * 1024
+MAX_PROTOCOLS_IO_REDIRECTS = 5
+
+
+def _validate_protocols_io_url(url: str) -> str:
+    """Ensure url is an HTTPS address on protocols.io or doi.org without credentials or custom ports."""
+    parsed = urlparse(str(url or "").strip())
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("URL must be an https protocols.io or doi.org link")
+    if parsed.username or parsed.password:
+        raise ValueError("URL must not contain credentials")
+    if parsed.port not in (None, 443):
+        raise ValueError("URL must use standard HTTPS port 443")
+    if parsed.hostname.lower() not in ALLOWED_PROTOCOLS_IO_HOSTS:
+        raise ValueError("URL host must be protocols.io or doi.org")
+    return parsed.geturl()
+
+
+def _fetch_protocols_io_page(url: str) -> bytes:
+    """Fetch an allowed protocols.io or doi.org page, re-validating every redirect and capping body size."""
+    current = _validate_protocols_io_url(url)
+    for _ in range(MAX_PROTOCOLS_IO_REDIRECTS + 1):
+        response = requests.get(current, timeout=30, allow_redirects=False, stream=True)
+        status_code = getattr(response, "status_code", None)
+        if isinstance(status_code, int) and 300 <= status_code < 400 and response.headers.get("Location"):
+            next_url = urljoin(current, response.headers["Location"])
+            response.close()
+            current = _validate_protocols_io_url(next_url)
+            continue
+        try:
+            if getattr(response, "_content", False) is False and hasattr(response, "iter_content"):
+                chunks = []
+                total = 0
+                for chunk in response.iter_content(65536):
+                    total += len(chunk)
+                    if total > MAX_PROTOCOLS_IO_HTML_BYTES:
+                        raise ValueError("Response from protocols.io exceeded maximum allowed size")
+                    chunks.append(chunk)
+                return b"".join(chunks)
+            content = response.content
+            if len(content) > MAX_PROTOCOLS_IO_HTML_BYTES:
+                raise ValueError("Response from protocols.io exceeded maximum allowed size")
+            return content
+        finally:
+            response.close()
+    raise ValueError("Too many redirects while resolving protocols.io URL")
+
+
 def resolve_protocols_io_url(url: str) -> tuple[str, str]:
     """
     Return the canonical address of a protocols.io protocol and its URI.
@@ -127,19 +176,20 @@ def resolve_protocols_io_url(url: str) -> tuple[str, str]:
     Raises:
         ValueError: When the page has no protocols.io address.
     """
-    page = requests.get(url, timeout=30)
-    soup = BeautifulSoup(page.content, "html.parser")
+    content = _fetch_protocols_io_page(url)
+    soup = BeautifulSoup(content, "html.parser")
+    resolved_url = url
     for tag in soup.find_all("meta"):
         if tag.get("property", None) == "og:url":
-            url = tag.get("content", None)
+            resolved_url = tag.get("content", None)
             break
-    if not url:
+    if not resolved_url:
         raise ValueError("Could not find protocol.io url")
-    path_parts = [p for p in urlparse(url).path.split("/") if p]
+    path_parts = [p for p in urlparse(resolved_url).path.split("/") if p]
     if not path_parts:
-        raise ValueError(f"Could not find protocol.io protocol with url {url}")
+        raise ValueError(f"Could not find protocol.io protocol with url {resolved_url}")
     slug = path_parts[-2] if len(path_parts) > 1 and re.match(r"^v\d+$", path_parts[-1]) else path_parts[-1]
-    return url, slug
+    return resolved_url, slug
 
 
 def import_protocol_from_url(url: str, client: ProtocolsIO | None = None) -> ProtocolModel:

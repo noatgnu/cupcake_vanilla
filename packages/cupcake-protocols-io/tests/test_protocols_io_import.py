@@ -182,7 +182,9 @@ class ImportFromAddressEndpointTest(TestCase):
         self.assertEqual(response.status_code, 201)
         client_for.assert_called_once_with(self.user)
         client.get_protocol_v3.assert_called_once_with("lysis-abc123")
-        get.assert_called_once_with("https://doi.org/10.17504/protocols.io.abc", timeout=30)
+        get.assert_called_once_with(
+            "https://doi.org/10.17504/protocols.io.abc", timeout=30, allow_redirects=False, stream=True
+        )
         protocol = ProtocolModel.objects.get(pk=response.data["id"])
         self.assertEqual(
             (protocol.owner, protocol.protocol_url), (self.user, "https://www.protocols.io/view/lysis-abc123/v2")

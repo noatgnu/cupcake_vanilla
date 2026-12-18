@@ -33,9 +33,8 @@ RUN if [ -z "${TARGETARCH}" ]; then export TARGETARCH="amd64"; fi && \
     mv "$SUPERCRONIC" "/usr/local/bin/supercronic"
 
 WORKDIR /app
-RUN mkdir "/app/media"
-RUN mkdir "/app/media/temp"
-RUN mkdir "/app/staticfiles"
+RUN addgroup --system cupcake && adduser --system --ingroup cupcake cupcake && \
+    mkdir -p /app/media /app/media/temp /app/staticfiles
 
 # Install Poetry
 RUN pip install --upgrade pip && pip install poetry
@@ -44,12 +43,14 @@ RUN poetry config virtualenvs.create false
 # Copy application code
 COPY . /app/
 
-# Install dependencies and project
-RUN poetry lock
-RUN poetry install --only=main
+# Install dependencies from committed lockfile
+RUN poetry install --only=main --no-interaction --no-ansi
 
-# Collect static files
-RUN python manage.py collectstatic --noinput
+# Collect static files and drop root privileges
+RUN python manage.py collectstatic --noinput && \
+    chown -R cupcake:cupcake /app/media /app/staticfiles
+
+USER cupcake
 
 EXPOSE 8000
 CMD ["gunicorn","--workers=4", "cupcake_vanilla.asgi:application", "--bind", "0.0.0.0:8000","--timeout", "300", "-k", "uvicorn.workers.UvicornWorker", "--log-level", "info"]
