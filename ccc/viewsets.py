@@ -1198,9 +1198,7 @@ class UserManagementViewSet(viewsets.ModelViewSet, FilterMixin):
                     return Response({"error": "User already has an ORCID linked"}, status=status.HTTP_400_BAD_REQUEST)
 
                 # Create ORCID profile (manual linking is unverified until OAuth completes)
-                orcid_profile = UserOrcidProfile.objects.create(
-                    user=request.user, orcid_id=orcid_id, verified=False
-                )
+                orcid_profile = UserOrcidProfile.objects.create(user=request.user, orcid_id=orcid_id, verified=False)
 
                 profile_serializer = UserOrcidProfileSerializer(orcid_profile)
                 return Response(

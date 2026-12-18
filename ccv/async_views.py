@@ -113,7 +113,9 @@ class AsyncTaskViewSet(viewsets.ReadOnlyModelViewSet):
             "completed_at": task.completed_at,
             "duration": task.duration,
             "error_message": task.error_message,
-            "traceback": task.traceback if (task.status == "FAILURE" and (request.user.is_staff or settings.DEBUG)) else None,
+            "traceback": task.traceback
+            if (task.status == "FAILURE" and (request.user.is_staff or settings.DEBUG))
+            else None,
         }
 
         return Response(data)
@@ -284,7 +286,12 @@ class AsyncTaskViewSet(viewsets.ReadOnlyModelViewSet):
             with open(file_path, "rb") as f:
                 file_content = f.read()
 
-            safe_name = os.path.basename(str(task_result.file_name or "download")).replace("\r", "").replace("\n", "").replace('"', "_")
+            safe_name = (
+                os.path.basename(str(task_result.file_name or "download"))
+                .replace("\r", "")
+                .replace("\n", "")
+                .replace('"', "_")
+            )
             response = HttpResponse(file_content, content_type=task_result.content_type or "application/octet-stream")
             response["Content-Disposition"] = f'attachment; filename="{safe_name}"'
 
@@ -292,7 +299,12 @@ class AsyncTaskViewSet(viewsets.ReadOnlyModelViewSet):
             response["Content-Encoding"] = "identity"
         else:
             # Use nginx X-Accel-Redirect for production with nginx
-            safe_name = os.path.basename(str(task_result.file_name or "download")).replace("\r", "").replace("\n", "").replace('"', "_")
+            safe_name = (
+                os.path.basename(str(task_result.file_name or "download"))
+                .replace("\r", "")
+                .replace("\n", "")
+                .replace('"', "_")
+            )
             response = HttpResponse()
             response["X-Accel-Redirect"] = f"/internal/media/{task_result.file.name}"
             response["Content-Type"] = task_result.content_type or "application/octet-stream"

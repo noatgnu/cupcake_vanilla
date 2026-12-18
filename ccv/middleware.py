@@ -23,9 +23,7 @@ logger = logging.getLogger(__name__)
 def _get_user_from_device_token(token_string):
     """Get active user from a DeviceToken."""
     try:
-        token = DeviceToken.objects.select_related("user").get(
-            token=token_string, enabled=True, user__is_active=True
-        )
+        token = DeviceToken.objects.select_related("user").get(token=token_string, enabled=True, user__is_active=True)
     except DeviceToken.DoesNotExist:
         return None
     if token.is_expired():

@@ -970,7 +970,15 @@ class AnnotationSerializer(serializers.ModelSerializer):
             "can_delete",
             "auto_transcribe",
         ]
-        read_only_fields = ["owner", "created_at", "updated_at", "file_url", "file_size", "folder_path", "resource_type"]
+        read_only_fields = [
+            "owner",
+            "created_at",
+            "updated_at",
+            "file_url",
+            "file_size",
+            "folder_path",
+            "resource_type",
+        ]
 
     def get_file_url(self, obj) -> str | None:
         """

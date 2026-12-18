@@ -26,10 +26,9 @@ from ccc.models import (
     SiteConfig,
     UserOrcidProfile,
 )
-from ccc.plugin.model import Plugin
 from ccc.viewsets import ApplianceViewSet
 from ccmc.consumers import WebRTCSignalConsumer
-from ccmc.models import MessageThread, Notification, ThreadParticipant, WebRTCPeer, WebRTCSession
+from ccmc.models import MessageThread, ThreadParticipant, WebRTCPeer, WebRTCSession
 from ccv.excel_launch_utils import create_launch_code
 from ccv.models import MetadataTable
 from cupcake_protocols_io.importer import resolve_protocols_io_url
@@ -127,7 +126,11 @@ class ResourcePermissionAndGroupSecurityTests(APITestCase):
             folder_name="Public Folder", owner=self.owner, visibility="public", resource_type="file"
         )
         self.annotation = Annotation.objects.create(
-            annotation="Public note", annotation_type="text", owner=self.owner, visibility="public", resource_type="file"
+            annotation="Public note",
+            annotation_type="text",
+            owner=self.owner,
+            visibility="public",
+            resource_type="file",
         )
         self.client = APIClient()
 

@@ -193,9 +193,7 @@ class ORCIDOAuth2Backend(BaseBackend):
         orcid_id = user_data["orcid_id"]
 
         linked_profile = (
-            UserOrcidProfile.objects.select_related("user")
-            .filter(orcid_id=orcid_id, verified=True)
-            .first()
+            UserOrcidProfile.objects.select_related("user").filter(orcid_id=orcid_id, verified=True).first()
         )
         if linked_profile is not None:
             user = linked_profile.user
