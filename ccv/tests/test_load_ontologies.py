@@ -332,6 +332,7 @@ class LoadBTOCommandTest(TestCase):
         self.assertEqual(created, 0)
         self.assertEqual(updated, 0)
         self.assertEqual(BTOTerm.objects.count(), 0)
+        self.assertEqual(len(self.cmd.failures), 1)
 
     @patch("ccv.management.commands.load_ontologies.requests.get")
     def test_load_bto_stores_synonyms_and_xrefs(self, mock_get):
@@ -413,6 +414,7 @@ class LoadDOIDCommandTest(TestCase):
         self.assertEqual(created, 0)
         self.assertEqual(updated, 0)
         self.assertEqual(DiseaseOntologyTerm.objects.count(), 0)
+        self.assertEqual(len(self.cmd.failures), 1)
 
     @patch("ccv.management.commands.load_ontologies.requests.get")
     def test_load_doid_stores_synonyms_and_xrefs(self, mock_get):

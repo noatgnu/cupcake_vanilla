@@ -911,6 +911,7 @@ class AnnotationSerializer(serializers.ModelSerializer):
     can_view = serializers.SerializerMethodField()
     can_delete = serializers.SerializerMethodField()
     owner_name = serializers.SerializerMethodField()
+    is_active = serializers.BooleanField(required=False, default=True)
     auto_transcribe = serializers.BooleanField(
         write_only=True,
         required=False,

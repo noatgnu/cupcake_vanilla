@@ -4,7 +4,7 @@ Management command to load Unimod protein modification controlled vocabulary dat
 
 from io import BytesIO
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 from ccv.data_sources import download, obo_release, record_source
 from ccv.models import Unimod
@@ -42,6 +42,7 @@ def load_unimod_data():
     sub_0 = ms["UNIMOD:0"].subclasses().to_set()
 
     created_count = 0
+    updated_count = 0
     for term in sub_0:
         if term.is_leaf():
             existed_dict = {}
@@ -57,19 +58,17 @@ def load_unimod_data():
                         )
             result = list(existed_dict.values())
 
-            try:
-                Unimod.objects.create(
-                    accession=term.id,
-                    name=term.name,
-                    definition=term.definition,
-                    additional_data=result,
-                )
+            _, created = Unimod.objects.update_or_create(
+                accession=term.id,
+                defaults={"name": term.name, "definition": term.definition, "additional_data": result},
+            )
+            if created:
                 created_count += 1
-            except Exception as e:
-                print(f"Warning: Failed to create Unimod term {term.id} - {term.name}: {str(e)}")
+            else:
+                updated_count += 1
 
     record_source("ontology:unimod", UNIMOD_URL, *obo_release(response.content))
-    return created_count
+    return created_count, updated_count
 
 
 class Command(BaseCommand):
@@ -91,9 +90,13 @@ class Command(BaseCommand):
                 Unimod.objects.all().delete()
                 self.stdout.write(f"Cleared {deleted_count} existing Unimod records.")
 
-            created_count = load_unimod_data()
-            self.stdout.write(self.style.SUCCESS(f"Successfully loaded {created_count} Unimod modification records."))
+            created_count, updated_count = load_unimod_data()
+            self.stdout.write(
+                self.style.SUCCESS(
+                    f"Successfully loaded Unimod modification records: {created_count} created, {updated_count} updated."
+                )
+            )
         except ImportError as e:
-            self.stdout.write(self.style.ERROR(str(e)))
+            raise CommandError(str(e)) from e
         except Exception as e:
-            self.stdout.write(self.style.ERROR(f"Error loading Unimod data: {str(e)}"))
+            raise CommandError(f"Error loading Unimod data: {str(e)}") from e

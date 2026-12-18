@@ -2,10 +2,11 @@
 Management command to load mass spectrometry controlled vocabulary data.
 """
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 import requests
+from tqdm import tqdm
 
 from ccv.data_sources import ols_release, record_source
 from ccv.models import MSUniqueVocabularies
@@ -171,7 +172,8 @@ def load_ebi_resource(base_url: str, size: int = 20, term_type: str = "sample at
 
                 # Process additional pages if they exist
                 if "page" in data and data["page"].get("totalPages", 0) > 1:
-                    for i in range(1, data["page"]["totalPages"]):
+                    pages = range(1, data["page"]["totalPages"])
+                    for i in tqdm(pages, desc=f"Reading {term_type} terms", unit="pages", mininterval=0.5):
                         response = requests.get(f"{base_url}?page={i}&size={size}", timeout=30)
                         response.raise_for_status()
                         data2 = response.json()
@@ -218,9 +220,9 @@ class Command(BaseCommand):
             record_source("ontology:ms_unique_vocabularies", OLS_SOURCE_URL, self._ols_versions())
             self.stdout.write(self.style.SUCCESS(f"Successfully loaded {created_count} MS vocabulary records."))
         except ImportError as e:
-            self.stdout.write(self.style.ERROR(str(e)))
+            raise CommandError(str(e)) from e
         except Exception as e:
-            self.stdout.write(self.style.ERROR(f"Error loading MS vocabulary data: {str(e)}"))
+            raise CommandError(f"Error loading MS vocabulary data: {str(e)}") from e
 
     def _ols_versions(self):
         """Describe the OLS ontology builds the vocabulary was read from, for example "efo 3.95.0; ms 4.2.12"."""

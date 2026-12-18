@@ -4,7 +4,7 @@ Management command to load UniProt species controlled vocabulary data.
 
 import re
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from ccv.data_sources import download, record_source, uniprot_release
@@ -86,4 +86,4 @@ class Command(BaseCommand):
             count = Species.objects.count()
             self.stdout.write(self.style.SUCCESS(f"Successfully loaded {count} species records."))
         except Exception as e:
-            self.stdout.write(self.style.ERROR(f"Error loading species data: {str(e)}"))
+            raise CommandError(f"Error loading species data: {str(e)}") from e

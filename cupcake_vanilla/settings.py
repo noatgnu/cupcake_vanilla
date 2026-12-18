@@ -517,7 +517,7 @@ STORAGES = {
     "dbbackup": {
         "BACKEND": "django.core.files.storage.FileSystemStorage",
         "OPTIONS": {
-            "location": BASE_DIR / "backups",
+            "location": os.environ.get("DBBACKUP_STORAGE_LOCATION") or BASE_DIR / "backups",
         },
     },
 }

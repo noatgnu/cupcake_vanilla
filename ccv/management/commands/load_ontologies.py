@@ -28,7 +28,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 import requests
 from tqdm import tqdm
@@ -116,6 +116,11 @@ class OBOParser:
 class Command(BaseCommand):
     help = "Load comprehensive ontologies for SDRF proteomics metadata"
 
+    def __init__(self, *args, **kwargs):
+        """Start with no failed ontologies, so single loaders can report failures outside handle()."""
+        super().__init__(*args, **kwargs)
+        self.failures = []
+
     def add_arguments(self, parser):
         parser.add_argument(
             "--ontology",
@@ -139,6 +144,7 @@ class Command(BaseCommand):
         parser.add_argument("--skip-large", action="store_true", help="Skip large ontologies (NCBI, ChEBI) for testing")
 
     def handle(self, *args, **options):
+        self.failures = []
         ontology = options["ontology"]
         update_existing = options["update_existing"]
         limit = options["limit"]
@@ -201,6 +207,13 @@ class Command(BaseCommand):
         self.stdout.write(
             self.style.SUCCESS(f"Successfully loaded {total_created} new and updated {total_updated} existing terms.")
         )
+        if self.failures:
+            raise CommandError("Some ontologies could not be loaded: " + "; ".join(self.failures))
+
+    def report_failure(self, message):
+        """Report an ontology that could not be loaded and remember it, so the command ends with an error."""
+        self.stdout.write(self.style.ERROR(message))
+        self.failures.append(message)
 
     def load_mondo_disease(self, update_existing=False, limit=10000):
         """Load MONDO Disease Ontology."""
@@ -240,7 +253,7 @@ class Command(BaseCommand):
             return created_count, updated_count
 
         except requests.RequestException as e:
-            self.stdout.write(self.style.ERROR(f"Error downloading MONDO: {e}"))
+            self.report_failure(f"Error downloading MONDO: {e}")
             return 0, 0
 
     def _process_mondo_term(self, term_data, update_existing):
@@ -322,7 +335,7 @@ class Command(BaseCommand):
             return created_count, updated_count
 
         except requests.RequestException as e:
-            self.stdout.write(self.style.ERROR(f"Error downloading UBERON: {e}"))
+            self.report_failure(f"Error downloading UBERON: {e}")
             return 0, 0
 
     def _process_uberon_term(self, term_data, update_existing):
@@ -401,7 +414,7 @@ class Command(BaseCommand):
             return created_count, updated_count
 
         except Exception as e:
-            self.stdout.write(self.style.ERROR(f"Error processing NCBI Taxonomy: {e}"))
+            self.report_failure(f"Error processing NCBI Taxonomy: {e}")
             return 0, 0
 
     def _process_ncbi_files(self, names_file, nodes_file, update_existing, limit):
@@ -687,7 +700,7 @@ class Command(BaseCommand):
             return created_count, updated_count
 
         except requests.RequestException as e:
-            self.stdout.write(self.style.ERROR(f"Error downloading ChEBI: {e}"))
+            self.report_failure(f"Error downloading ChEBI: {e}")
             return 0, 0
 
     def _matches_chebi_filter(self, name, definition, synonyms, chebi_filter):
@@ -1106,7 +1119,7 @@ class Command(BaseCommand):
             return created_count, updated_count
 
         except requests.RequestException as e:
-            self.stdout.write(self.style.ERROR(f"Error downloading PSI-MS: {e}"))
+            self.report_failure(f"Error downloading PSI-MS: {e}")
             return 0, 0
 
     def _process_psims_term(self, term_data, update_existing):
@@ -1198,7 +1211,7 @@ class Command(BaseCommand):
             return created_count, updated_count
 
         except requests.RequestException as e:
-            self.stdout.write(self.style.ERROR(f"Error downloading Cell Ontology: {e}"))
+            self.report_failure(f"Error downloading Cell Ontology: {e}")
             return 0, 0
 
     def _process_cell_term(self, term_data, update_existing):
@@ -1285,7 +1298,7 @@ class Command(BaseCommand):
             return created_count, updated_count
 
         except requests.RequestException as e:
-            self.stdout.write(self.style.ERROR(f"Error downloading BTO: {e}"))
+            self.report_failure(f"Error downloading BTO: {e}")
             return 0, 0
 
     def _process_bto_term(self, term_data, update_existing):
@@ -1360,7 +1373,7 @@ class Command(BaseCommand):
             return created_count, updated_count
 
         except requests.RequestException as e:
-            self.stdout.write(self.style.ERROR(f"Error downloading DOID: {e}"))
+            self.report_failure(f"Error downloading DOID: {e}")
             return 0, 0
 
     def _process_doid_term(self, term_data, update_existing):

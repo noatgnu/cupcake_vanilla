@@ -33,6 +33,7 @@ from django.db import transaction
 from django.utils.dateparse import parse_datetime
 
 import requests
+from tqdm import tqdm
 
 from ccv.management.commands.export_mobile_snapshot import _scalar_fields
 from ccv.models import MetadataColumnTemplate, VocabularyTerm
@@ -61,7 +62,11 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--dataset", choices=["ontology", "column-template", "all"], default="all")
-        parser.add_argument("--table", help="Restrict --dataset ontology to a single type_key")
+        parser.add_argument(
+            "--table",
+            action="append",
+            help="Restrict --dataset ontology to this type_key; repeat to import several",
+        )
         parser.add_argument("--release-tag", default=None, help="GitHub release tag to pull from (default: latest)")
         parser.add_argument(
             "--source-dir",
@@ -78,13 +83,13 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         dataset = options["dataset"]
-        table = options.get("table")
+        tables = options.get("table") or []
         release_tag = options.get("release_tag")
         source_dir = Path(options["source_dir"]) if options.get("source_dir") else None
         self.batch_size = max(1, options.get("batch_size") or 2000)
         self.pause = max(0.0, options.get("pause") or 0.0)
 
-        if table and dataset not in ("ontology", "all"):
+        if tables and dataset not in ("ontology", "all"):
             raise CommandError("--table is only valid with --dataset ontology (or all)")
         if source_dir and release_tag:
             raise CommandError("--source-dir and --release-tag cannot be used together")
@@ -99,15 +104,15 @@ class Command(BaseCommand):
         entries = [e for e in manifest["tables"] if e["dataset"] in ("ontology", "column-template")]
         if dataset != "all":
             entries = [e for e in entries if e["dataset"] == dataset]
-        if table:
-            entries = [e for e in entries if e["name"] == table]
+        if tables:
+            entries = [e for e in entries if e["name"] in tables]
         if not entries:
             raise CommandError("No matching entries in manifest for the requested dataset/table")
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             for entry in entries:
-                if not table and not self._known(entry):
+                if not tables and not self._known(entry):
                     self.stdout.write(
                         self.style.WARNING(
                             f"{entry['dataset']}/{entry['name']}: skipped; this backend does not know this table"
@@ -118,6 +123,7 @@ class Command(BaseCommand):
                     sqlite_path = self._decompress(self._local_file(source_dir, entry["file"]), tmp_path)
                 else:
                     sqlite_path = self._download(release, entry["file"], tmp_path)
+                self.expected_rows = entry.get("row_count")
                 row_count = self._import_entry(entry, sqlite_path)
                 self.stdout.write(self.style.SUCCESS(f"{entry['dataset']}/{entry['name']}: imported {row_count} rows"))
 
@@ -165,9 +171,17 @@ class Command(BaseCommand):
         gz_path = tmp_path / filename
         response = requests.get(asset["browser_download_url"], timeout=180, stream=True)
         response.raise_for_status()
-        with open(gz_path, "wb") as f:
+        with open(gz_path, "wb") as f, tqdm(
+            total=asset.get("size") or None,
+            desc=f"Downloading {filename}",
+            unit="B",
+            unit_scale=True,
+            unit_divisor=1024,
+            mininterval=0.5,
+        ) as bar:
             for chunk in response.iter_content(chunk_size=1024 * 1024):
                 f.write(chunk)
+                bar.update(len(chunk))
         sqlite_path = gz_path.with_suffix("")
         with gzip.open(gz_path, "rb") as f_in, open(sqlite_path, "wb") as f_out:
             shutil.copyfileobj(f_in, f_out)
@@ -219,7 +233,10 @@ class Command(BaseCommand):
             usable_fields = None
             total = 0
 
-            with transaction.atomic():
+            expected = getattr(self, "expected_rows", None)
+            with transaction.atomic(), tqdm(
+                total=expected or None, desc=f"Importing {sqlite_table}", unit="rows", mininterval=0.5
+            ) as bar:
                 (replaced if replaced is not None else model.objects.all()).delete()
 
                 while True:
@@ -235,6 +252,7 @@ class Command(BaseCommand):
                     ]
                     model.objects.bulk_create(batch, batch_size=batch_size)
                     total += len(batch)
+                    bar.update(len(batch))
                     if self.pause:
                         time.sleep(self.pause)
         finally:

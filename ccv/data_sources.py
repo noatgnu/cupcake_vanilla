@@ -7,6 +7,7 @@ schema:sdrf or column-template:system.
 """
 
 import re
+import sys
 import time
 from datetime import date, datetime
 from email.utils import parsedate_to_datetime
@@ -16,12 +17,15 @@ from importlib.metadata import version as package_version
 from django.utils import timezone
 
 import requests
+from tqdm import tqdm
 
 from ccv.models import DataSourceVersion
 
 TEMPORARY_HTTP_STATUSES = (429, 500, 502, 503, 504)
 DOWNLOAD_ATTEMPTS = 4
 SLOW_SERVER_TIMEOUT = (30, 180)
+DOWNLOAD_CHUNK_BYTES = 256 * 1024
+RETRYABLE_DOWNLOAD_ERRORS = (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError)
 
 OBO_HEADER_BYTES = 65536
 OLS_ONTOLOGY_URL = "https://www.ebi.ac.uk/ols4/api/ontologies/{}"
@@ -30,18 +34,47 @@ DOTTED_VERSION_PATTERN = re.compile(r"/v?(\d+(?:\.\d+)+)/")
 UNIPROT_RELEASE_PATTERN = re.compile(r"^Release:\s+(\S+)\s+of\s+(\d{2}-[A-Za-z]{3}-\d{4})", re.MULTILINE)
 
 
+def _read_with_progress(response, name):
+    """Read the whole body of a streamed response, drawing a progress bar on stderr as it arrives."""
+    length = response.headers.get("Content-Length")
+    total = int(length) if length and not response.headers.get("Content-Encoding") else None
+    chunks = []
+    with tqdm(
+        total=total, desc=f"Downloading {name}", unit="B", unit_scale=True, unit_divisor=1024, mininterval=0.5
+    ) as bar:
+        for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_BYTES):
+            chunks.append(chunk)
+            bar.update(len(chunk))
+    response._content = b"".join(chunks)
+    response._content_consumed = True
+    return response
+
+
 def download(url, timeout=SLOW_SERVER_TIMEOUT):
-    """GET the url, retrying connection errors, timeouts and temporary server errors with increasing waits."""
+    """
+    GET the url, retrying connection errors, timeouts and temporary server errors with increasing waits.
+
+    The body is streamed with a progress bar and each retry is announced on stderr, so a slow
+    server shows as progress instead of silence.
+    """
+    name = url.rstrip("/").rsplit("/", 1)[-1] or url
     for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
         try:
-            response = requests.get(url, timeout=timeout)
-        except (requests.ConnectionError, requests.Timeout):
+            response = _read_with_progress(requests.get(url, timeout=timeout, stream=True), name)
+        except RETRYABLE_DOWNLOAD_ERRORS as error:
             if attempt == DOWNLOAD_ATTEMPTS:
                 raise
+            reason = type(error).__name__
         else:
             if response.status_code not in TEMPORARY_HTTP_STATUSES or attempt == DOWNLOAD_ATTEMPTS:
                 return response
-        time.sleep(10 * attempt)
+            reason = f"HTTP {response.status_code}"
+        wait = 10 * attempt
+        tqdm.write(
+            f"Download of {name} failed ({reason}), retrying in {wait}s (attempt {attempt + 1} of {DOWNLOAD_ATTEMPTS})",
+            file=sys.stderr,
+        )
+        time.sleep(wait)
 
 
 def obo_release(content):

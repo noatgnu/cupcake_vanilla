@@ -1873,8 +1873,16 @@ class AsyncTaskStatus(models.Model):
             return 0
         return min(100, (self.progress_current / self.progress_total) * 100)
 
+    def _was_cancelled(self):
+        if type(self).objects.filter(pk=self.pk, status="CANCELLED").exists():
+            self.status = "CANCELLED"
+            return True
+        return False
+
     def mark_started(self):
         """Mark task as started."""
+        if self._was_cancelled():
+            return
         self.status = "STARTED"
         self.started_at = timezone.now()
         self.save(update_fields=["status", "started_at"])
@@ -1882,6 +1890,8 @@ class AsyncTaskStatus(models.Model):
 
     def mark_success(self, result_data=None):
         """Mark task as successful."""
+        if self._was_cancelled():
+            return
         self.status = "SUCCESS"
         self.completed_at = timezone.now()
         self.progress_current = self.progress_total
@@ -1893,6 +1903,8 @@ class AsyncTaskStatus(models.Model):
 
     def mark_failure(self, error_message, traceback_str=None):
         """Mark task as failed."""
+        if self._was_cancelled():
+            return
         self.status = "FAILURE"
         self.completed_at = timezone.now()
         self.error_message = error_message

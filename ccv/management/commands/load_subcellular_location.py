@@ -2,7 +2,7 @@
 Management command to load UniProt subcellular location controlled vocabulary data.
 """
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from ccv.data_sources import download, record_source, uniprot_release
@@ -116,4 +116,4 @@ class Command(BaseCommand):
             count = SubcellularLocation.objects.count()
             self.stdout.write(self.style.SUCCESS(f"Successfully loaded {count} subcellular location records."))
         except Exception as e:
-            self.stdout.write(self.style.ERROR(f"Error loading subcellular location data: {str(e)}"))
+            raise CommandError(f"Error loading subcellular location data: {str(e)}") from e

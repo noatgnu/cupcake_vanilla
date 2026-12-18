@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, call, patch
 from django.core.management import CommandError, call_command
 from django.test import TestCase
 
-from ccv.models import MetadataColumnTemplate, NCBITaxonomy, Species
+from ccv.models import MetadataColumnTemplate, NCBITaxonomy, Species, Tissue
 
 RELEASE_JSON = {
     "tag_name": "v0.0.3",
@@ -223,6 +223,38 @@ class ImportMobileSnapshotTest(TestCase):
         self.assertIn("imported 1 rows", output)
         self.assertFalse(Species.objects.filter(code="STALE").exists())
         self.assertTrue(Species.objects.filter(code="HUMAN", taxon=9606).exists())
+
+    def test_several_tables_can_be_chosen(self):
+        species_gz = _build_sqlite_gz(
+            "species",
+            ["code", "taxon", "official_name", "common_name", "synonym"],
+            [("HUMAN", 9606, "Homo sapiens", "Human", "")],
+        )
+        tissue_gz = _build_sqlite_gz(
+            "tissue",
+            ["identifier", "accession", "synonyms", "cross_references"],
+            [("Liver", "TS-0564", "", "")],
+        )
+        manifest = {
+            "format_version": 1,
+            "tables": [
+                {"dataset": "ontology", "name": "species", "file": "ontology-species.sqlite.gz", "row_count": 1},
+                {"dataset": "ontology", "name": "tissue", "file": "ontology-tissue.sqlite.gz", "row_count": 1},
+                {"dataset": "ontology", "name": "unimod", "file": "ontology-unimod.sqlite.gz", "row_count": 1},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "manifest-v0.0.3.json").write_text(json.dumps(manifest))
+            Path(folder, "ontology-species.sqlite.gz").write_bytes(species_gz)
+            Path(folder, "ontology-tissue.sqlite.gz").write_bytes(tissue_gz)
+            output = self._run(
+                "--dataset", "ontology", "--table", "species", "--table", "tissue", "--source-dir", folder
+            )
+
+        self.assertIn("ontology/species: imported 1 rows", output)
+        self.assertIn("ontology/tissue: imported 1 rows", output)
+        self.assertNotIn("unimod", output)
+        self.assertTrue(Tissue.objects.filter(accession="TS-0564").exists())
 
     def test_local_snapshot_folder_without_manifest_raises(self):
         with tempfile.TemporaryDirectory() as folder:

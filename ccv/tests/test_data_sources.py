@@ -3,13 +3,14 @@ Tests for recording the upstream release of loaded reference data and exporting 
 mobile snapshot manifest.
 """
 
+import io
 import json
 import tempfile
 from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.test import TestCase
 
 import requests
@@ -169,6 +170,7 @@ def answer(status=200, text=""):
     response = requests.Response()
     response.status_code = status
     response._content = text.encode()
+    response._content_consumed = True
     return response
 
 
@@ -180,6 +182,20 @@ class DownloadTests(TestCase):
             self.assertEqual(download("https://example.org/file").text, "data")
         self.assertEqual(get.call_count, 3)
         self.assertEqual(get.call_args.kwargs["timeout"], (30, 180))
+        self.assertTrue(get.call_args.kwargs["stream"])
+
+    def test_a_streamed_body_is_read_in_full_and_retries_are_announced(self, sleep):
+        streamed = requests.Response()
+        streamed.status_code = 200
+        streamed.headers["Content-Length"] = "11"
+        streamed.raw = io.BytesIO(b"hello world")
+        stderr = io.StringIO()
+        with patch("ccv.data_sources.requests.get", side_effect=[answer(503), streamed]):
+            with patch("sys.stderr", stderr):
+                response = download("https://example.org/files/tisslist.txt")
+        self.assertEqual(response.text, "hello world")
+        self.assertIn("Download of tisslist.txt failed (HTTP 503), retrying in 10s (attempt 2 of 4)", stderr.getvalue())
+        self.assertIn("Downloading tisslist.txt", stderr.getvalue())
 
     def test_the_last_failure_is_raised(self, sleep):
         with patch("ccv.data_sources.requests.get", side_effect=requests.Timeout("slow")) as get:
@@ -190,7 +206,8 @@ class DownloadTests(TestCase):
     def test_a_loader_treats_an_error_status_as_a_failed_download(self, sleep):
         Species.objects.create(code="OLD", taxon=1, official_name="Kept species")
         with patch("ccv.data_sources.requests.get", return_value=answer(404)) as get:
-            call_command("load_species", stdout=MagicMock())
+            with self.assertRaises(CommandError):
+                call_command("load_species", stdout=MagicMock())
         self.assertEqual(get.call_count, 1)
         self.assertEqual(list(Species.objects.values_list("code", flat=True)), ["OLD"])
 
@@ -203,8 +220,9 @@ class UniProtLoaderTests(TestCase):
 
     def test_a_failed_download_keeps_the_existing_rows(self, sleep):
         with patch("ccv.data_sources.requests.get", side_effect=requests.Timeout("slow")):
-            call_command("load_species", stdout=MagicMock())
-            call_command("load_tissue", stdout=MagicMock())
+            for loader in ("load_species", "load_tissue"):
+                with self.assertRaises(CommandError):
+                    call_command(loader, stdout=MagicMock())
         self.assertEqual(list(Species.objects.values_list("code", flat=True)), ["OLD"])
         self.assertEqual(Tissue.objects.count(), 1)
 

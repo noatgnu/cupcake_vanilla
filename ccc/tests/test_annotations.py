@@ -481,6 +481,32 @@ class AnnotationAPITestCase(APITestCase):
         self.assertEqual(response.data["annotation_type"], "file")
         self.assertIsNotNone(response.data["file_url"])
 
+    def test_form_upload_without_is_active_stays_active(self):
+        """A multipart upload that leaves out is_active creates an active, retrievable annotation."""
+        self.client.force_authenticate(user=self.user1)
+        data = {
+            "annotation": "Bench note",
+            "annotation_type": "file",
+            "file": SimpleUploadedFile("note.txt", b"note", content_type="text/plain"),
+        }
+
+        response = self.client.post(reverse("ccc:annotation-list"), data, format="multipart")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(Annotation.objects.get(pk=response.data["id"]).is_active)
+        detail = self.client.get(reverse("ccc:annotation-detail", args=[response.data["id"]]))
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+
+    def test_form_upload_can_still_create_an_inactive_annotation(self):
+        """An explicit is_active=false in a multipart upload is kept."""
+        self.client.force_authenticate(user=self.user1)
+        data = {"annotation": "Hidden", "annotation_type": "text", "is_active": "false"}
+
+        response = self.client.post(reverse("ccc:annotation-list"), data, format="multipart")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(Annotation.objects.get(pk=response.data["id"]).is_active)
+
     def test_list_annotations(self):
         """Test listing annotations."""
         Annotation.objects.create(

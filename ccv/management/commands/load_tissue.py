@@ -2,7 +2,7 @@
 Management command to load UniProt tissue controlled vocabulary data.
 """
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from ccv.data_sources import download, record_source, uniprot_release
@@ -77,4 +77,4 @@ class Command(BaseCommand):
             count = Tissue.objects.count()
             self.stdout.write(self.style.SUCCESS(f"Successfully loaded {count} tissue records."))
         except Exception as e:
-            self.stdout.write(self.style.ERROR(f"Error loading tissue data: {str(e)}"))
+            raise CommandError(f"Error loading tissue data: {str(e)}") from e
