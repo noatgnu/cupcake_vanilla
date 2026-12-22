@@ -29,6 +29,7 @@ from .viewsets import (
     StepReagentViewSet,
     StepVariationViewSet,
     TimeKeeperViewSet,
+    TranscriptionTermViewSet,
 )
 
 app_name = "ccrv"
@@ -39,6 +40,7 @@ router.register("protocols", ProtocolModelViewSet, basename="protocolmodel")
 router.register("sessions", SessionViewSet, basename="session")
 router.register("session-annotations", SessionAnnotationViewSet, basename="sessionannotation")
 router.register("ratings", ProtocolRatingViewSet, basename="protocolrating")
+router.register("transcription-terms", TranscriptionTermViewSet, basename="transcriptionterm")
 router.register("sections", ProtocolSectionViewSet, basename="protocolsection")
 router.register("steps", ProtocolStepViewSet, basename="protocolstep")
 router.register("protocol-reagents", ProtocolReagentViewSet, basename="protocolreagent")

@@ -84,6 +84,7 @@ from .models import (
     StepVariation,
     TimeKeeper,
     TimeKeeperEvent,
+    TranscriptionTerm,
 )
 from .permissions import (
     ModelEditDeletePermission,
@@ -121,6 +122,7 @@ from .serializers import (
     StepReagentSerializer,
     StepVariationSerializer,
     TimeKeeperSerializer,
+    TranscriptionTermSerializer,
     queue_annotation_transcription,
 )
 
@@ -2111,3 +2113,52 @@ class InstrumentUsageSessionAnnotationViewSet(ModelViewSet):
         target = serializer.validated_data.get("session_annotation")
         require_owner_or_editor(target.session if target else None, self.request.user)
         serializer.save()
+
+
+class TranscriptionTermViewSet(DeletionLogMixin, ModelViewSet):
+    serializer_class = TranscriptionTermSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+        accessible_groups = LabGroup.get_accessible_group_ids(user)
+        project_q = (
+            Q(project__owner=user)
+            | Q(project__lab_group_id__in=accessible_groups)
+            | Q(project__sessions__owner=user)
+            | Q(project__sessions__editors=user)
+            | Q(project__sessions__viewers=user)
+        )
+        if is_staff_or_superuser(user):
+            project_q = Q(project__isnull=False)
+        protocol_ids = ProtocolModel.objects.all()
+        if not is_staff_or_superuser(user):
+            protocol_ids = protocol_ids.filter(protocol_viewer_q(user))
+        queryset = TranscriptionTerm.objects.filter(
+            Q(scope=TranscriptionTerm.SCOPE_GLOBAL, owner=user)
+            | (Q(scope=TranscriptionTerm.SCOPE_PROJECT) & project_q)
+            | Q(scope=TranscriptionTerm.SCOPE_PROTOCOL, protocol_id__in=protocol_ids.values("id"))
+        ).distinct()
+
+        params = self.request.query_params
+        for param, lookup in (("scope", "scope"), ("project", "project_id"), ("protocol", "protocol_id")):
+            value = params.get(param)
+            if value:
+                queryset = queryset.filter(**{lookup: value})
+        return queryset.select_related("owner")
+
+    def perform_create(self, serializer):
+        term = TranscriptionTerm(**serializer.validated_data, owner=self.request.user)
+        if not term.can_edit(self.request.user):
+            raise PermissionDenied("You cannot add dictation terms here")
+        serializer.save(owner=self.request.user)
+
+    def perform_update(self, serializer):
+        if not serializer.instance.can_edit(self.request.user):
+            raise PermissionDenied("You cannot change this dictation term")
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        if not instance.can_edit(self.request.user):
+            raise PermissionDenied("You cannot delete this dictation term")
+        super().perform_destroy(instance)

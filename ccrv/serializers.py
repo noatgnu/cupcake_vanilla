@@ -34,6 +34,7 @@ from .models import (
     StepVariation,
     TimeKeeper,
     TimeKeeperEvent,
+    TranscriptionTerm,
 )
 
 User = get_user_model()
@@ -1058,3 +1059,55 @@ class InstrumentUsageSessionAnnotationSerializer(serializers.ModelSerializer):
             "instrument_name",
             "created_at",
         ]
+
+
+class TranscriptionTermSerializer(serializers.ModelSerializer):
+    owner_username = serializers.CharField(source="owner.username", read_only=True)
+    can_edit = serializers.SerializerMethodField()
+
+    class Meta:
+        model = TranscriptionTerm
+        fields = [
+            "id",
+            "text",
+            "spoken_form",
+            "scope",
+            "project",
+            "protocol",
+            "owner",
+            "owner_username",
+            "can_edit",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "owner", "owner_username", "can_edit", "created_at", "updated_at"]
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_can_edit(self, obj):
+        request = self.context.get("request")
+        return bool(request and request.user.is_authenticated and obj.can_edit(request.user))
+
+    def validate_text(self, value):
+        text = value.strip()
+        if not text:
+            raise serializers.ValidationError("Enter the term.")
+        return text
+
+    def validate_spoken_form(self, value):
+        return value.strip()
+
+    def validate(self, attrs):
+        scope = attrs.get("scope", getattr(self.instance, "scope", None))
+        project = attrs.get("project", getattr(self.instance, "project", None))
+        protocol = attrs.get("protocol", getattr(self.instance, "protocol", None))
+        if self.instance is not None:
+            for field in ("scope", "project", "protocol"):
+                if field in attrs and attrs[field] != getattr(self.instance, field):
+                    raise serializers.ValidationError({field: "A term cannot move to another scope."})
+        if scope == TranscriptionTerm.SCOPE_GLOBAL and (project or protocol):
+            raise serializers.ValidationError("A global term cannot belong to a project or protocol.")
+        if scope == TranscriptionTerm.SCOPE_PROJECT and (project is None or protocol is not None):
+            raise serializers.ValidationError({"project": "A project term needs a project and no protocol."})
+        if scope == TranscriptionTerm.SCOPE_PROTOCOL and (protocol is None or project is not None):
+            raise serializers.ValidationError({"protocol": "A protocol term needs a protocol and no project."})
+        return attrs

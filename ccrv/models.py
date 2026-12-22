@@ -21,7 +21,7 @@ from ccm.models import Reagent
 from ccrv.export_utils import _process_annotation_file, get_html_template, render_step_description, render_step_reagents
 from ccv.models import MetadataColumn, MetadataTable
 
-from .permissions import is_owner_or_editor
+from .permissions import is_owner_or_editor, protocol_visible_to
 
 
 class Project(AbstractResource):
@@ -1715,3 +1715,64 @@ class InstrumentUsageSessionAnnotation(models.Model):
 
     def __str__(self):
         return f"{self.session_annotation.session.name} - {self.instrument_usage.instrument.instrument_name}"
+
+
+class TranscriptionTerm(models.Model):
+    SCOPE_GLOBAL = "global"
+    SCOPE_PROJECT = "project"
+    SCOPE_PROTOCOL = "protocol"
+    SCOPE_CHOICES = [
+        (SCOPE_GLOBAL, "Global"),
+        (SCOPE_PROJECT, "Project"),
+        (SCOPE_PROTOCOL, "Protocol"),
+    ]
+
+    history = HistoricalRecords()
+
+    text = models.CharField(max_length=255)
+    spoken_form = models.CharField(max_length=255, blank=True, default="")
+    scope = models.CharField(max_length=16, choices=SCOPE_CHOICES)
+    project = models.ForeignKey(
+        "Project", on_delete=models.CASCADE, related_name="transcription_terms", blank=True, null=True
+    )
+    protocol = models.ForeignKey(
+        "ProtocolModel", on_delete=models.CASCADE, related_name="transcription_terms", blank=True, null=True
+    )
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="transcription_terms")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        app_label = "ccrv"
+        ordering = ["created_at", "id"]
+        indexes = [
+            models.Index(fields=["scope", "owner"]),
+            models.Index(fields=["updated_at"]),
+        ]
+
+    def __str__(self):
+        return self.text
+
+    def can_view(self, user):
+        if self.scope == self.SCOPE_GLOBAL:
+            return self.owner_id == user.pk
+        if self.scope == self.SCOPE_PROJECT:
+            return self.project is not None and _project_visible_to(self.project, user)
+        if self.scope == self.SCOPE_PROTOCOL:
+            return self.protocol is not None and protocol_visible_to(self.protocol, user)
+        return False
+
+    def can_edit(self, user):
+        if self.scope == self.SCOPE_GLOBAL:
+            return self.owner_id == user.pk
+        if self.scope == self.SCOPE_PROJECT:
+            return self.project is not None and self.project.can_edit(user)
+        if self.scope == self.SCOPE_PROTOCOL:
+            return self.protocol is not None and is_owner_or_editor(self.protocol, user)
+        return False
+
+
+def _project_visible_to(project, user):
+    if project.can_view(user):
+        return True
+    return project.sessions.filter(models.Q(owner=user) | models.Q(editors=user) | models.Q(viewers=user)).exists()
