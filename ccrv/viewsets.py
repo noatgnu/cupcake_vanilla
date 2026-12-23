@@ -1951,6 +1951,8 @@ class StepAnnotationViewSet(DeletionLogMixin, ModelViewSet):
                     instance.annotation.annotation = annotation_data["annotation"]
                 if "transcription" in annotation_data:
                     instance.annotation.transcription = annotation_data["transcription"]
+                    if annotation_data["transcription"]:
+                        instance.annotation.transcribed = True
                 if "language" in annotation_data:
                     instance.annotation.language = annotation_data["language"]
                 if "translation" in annotation_data:
@@ -1991,17 +1993,20 @@ class StepAnnotationViewSet(DeletionLogMixin, ModelViewSet):
         """
         Retrigger transcription and translation for audio/video annotations.
 
-        Only available to admin and staff users.
         Clears existing transcription data and queues a new transcription task.
         """
-        if not (request.user.is_staff or request.user.is_superuser):
-            raise PermissionDenied("Only staff and admin users can retrigger transcription")
-
         step_annotation = self.get_object()
         annotation = step_annotation.annotation
 
         if not annotation:
             return Response({"error": "No annotation found"}, status=status.HTTP_404_NOT_FOUND)
+
+        is_staff = request.user.is_staff or request.user.is_superuser
+        if not is_staff:
+            if not step_annotation.can_edit(request.user):
+                raise PermissionDenied("You cannot request transcription for this annotation")
+            if annotation.transcribed:
+                raise PermissionDenied("Only staff and admin users can retrigger an existing transcription")
 
         if annotation.annotation_type not in ["audio", "video"]:
             return Response(
