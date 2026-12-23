@@ -592,6 +592,8 @@ class SessionAnnotationSerializer(serializers.ModelSerializer):
         if annotation_data and instance.annotation:
             for field, value in annotation_data.items():
                 setattr(instance.annotation, field, value)
+            if annotation_data.get("transcription"):
+                instance.annotation.transcribed = True
             instance.annotation.save()
         return super().update(instance, validated_data)
 
@@ -985,6 +987,8 @@ class StepAnnotationSerializer(serializers.ModelSerializer):
         if annotation_data and instance.annotation:
             for field, value in annotation_data.items():
                 setattr(instance.annotation, field, value)
+            if annotation_data.get("transcription"):
+                instance.annotation.transcribed = True
             instance.annotation.save()
         return super().update(instance, validated_data)
 

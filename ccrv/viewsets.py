@@ -1707,6 +1707,8 @@ class SessionAnnotationViewSet(DeletionLogMixin, viewsets.ModelViewSet):
                     instance.annotation.annotation = annotation_data["annotation"]
                 if "transcription" in annotation_data:
                     instance.annotation.transcription = annotation_data["transcription"]
+                    if annotation_data["transcription"]:
+                        instance.annotation.transcribed = True
                 if "language" in annotation_data:
                     instance.annotation.language = annotation_data["language"]
                 if "translation" in annotation_data:
@@ -1736,6 +1738,50 @@ class SessionAnnotationViewSet(DeletionLogMixin, viewsets.ModelViewSet):
                     usage_link.instrument_usage.delete()
 
         super().perform_destroy(instance)
+
+    @extend_schema(
+        tags=["session-annotations"],
+        request=None,
+        responses={200: TranscriptionQueuedSerializer, 400: ErrorSerializer, 404: ErrorSerializer},
+    )
+    @action(detail=True, methods=["post"])
+    def retrigger_transcription(self, request, pk=None):
+        session_annotation = self.get_object()
+        annotation = session_annotation.annotation
+
+        if not annotation:
+            return Response({"error": "No annotation found"}, status=status.HTTP_404_NOT_FOUND)
+
+        is_staff = request.user.is_staff or request.user.is_superuser
+        if not is_staff:
+            if not session_annotation.can_edit(request.user):
+                raise PermissionDenied("You cannot request transcription for this annotation")
+            if annotation.transcribed:
+                raise PermissionDenied("Only staff and admin users can retrigger an existing transcription")
+
+        if annotation.annotation_type not in ["audio", "video"]:
+            return Response(
+                {
+                    "error": f"Cannot transcribe annotation of type '{annotation.annotation_type}'. Only 'audio' and 'video' types are supported."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not annotation.file:
+            return Response({"error": "No file attached to this annotation"}, status=status.HTTP_400_BAD_REQUEST)
+
+        annotation.transcribed = False
+        annotation.transcription = None
+        annotation.language = None
+        annotation.translation = None
+        annotation.save(update_fields=["transcribed", "transcription", "language", "translation"])
+
+        queue_annotation_transcription(annotation, auto_transcribe=True)
+
+        return Response(
+            {"message": "Transcription task queued successfully", "annotation_id": annotation.id},
+            status=status.HTTP_200_OK,
+        )
 
     @extend_schema(
         tags=["session-annotations"],
