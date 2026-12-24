@@ -2167,6 +2167,7 @@ class InstrumentUsageSessionAnnotationViewSet(ModelViewSet):
 
 
 class TranscriptionTermViewSet(DeletionLogMixin, ModelViewSet):
+    queryset = TranscriptionTerm.objects.all()
     serializer_class = TranscriptionTermSerializer
     permission_classes = [IsAuthenticated]
 
