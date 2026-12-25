@@ -1180,6 +1180,16 @@ class ProtocolReagentViewSet(ModelViewSet):
         )
 
 
+@extend_schema_view(
+    list=extend_schema(
+        parameters=[
+            OpenApiParameter("step", int),
+            OpenApiParameter("protocol", int, description="Reagents of every step of this protocol"),
+            OpenApiParameter("reagent", int),
+            OpenApiParameter("scalable", bool),
+        ]
+    )
+)
 class StepReagentViewSet(ModelViewSet):
     """ViewSet for StepReagent model with scaling functionality."""
 
@@ -1208,7 +1218,7 @@ class StepReagentViewSet(ModelViewSet):
         """Reagents of steps of protocols the user can view."""
         queryset = super().get_queryset()
         if not is_staff_or_superuser(self.request.user):
-            public = asks_for_one(self, "step")
+            public = asks_for_one(self, "step", "protocol")
             queryset = queryset.filter(
                 protocol_viewer_q(self.request.user, "step__protocol__", include_public_sessions=public)
             ).distinct()
@@ -1217,6 +1227,10 @@ class StepReagentViewSet(ModelViewSet):
         step_id = self.request.query_params.get("step")
         if step_id:
             queryset = queryset.filter(step_id=step_id)
+
+        protocol_id = self.request.query_params.get("protocol")
+        if protocol_id:
+            queryset = queryset.filter(step__protocol_id=protocol_id)
 
         # Filter by reagent if specified
         reagent_id = self.request.query_params.get("reagent")
