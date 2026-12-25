@@ -342,6 +342,7 @@ SPECTACULAR_SETTINGS = {
         "BillingRecordStatusEnum": "ccsc.models.BillingRecord.STATUS_CHOICES",
         "InstrumentJobStatusEnum": "ccm.models.InstrumentJob.STATUS_CHOICES",
         "ChunkedUploadStatusEnum": "drf_chunked_upload.models.AbstractChunkedUpload.STATUS_CHOICES",
+        "ResourcePermissionRoleEnum": "ccc.models.ResourceRole",
     },
 }
 

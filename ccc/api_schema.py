@@ -1,9 +1,12 @@
 """Request and response shapes of the CUPCAKE Core custom actions, for the OpenAPI schema."""
 
+from django.contrib.contenttypes.models import ContentType
+
 from drf_spectacular.extensions import OpenApiAuthenticationExtension, OpenApiSerializerExtension
 from drf_spectacular.utils import PolymorphicProxySerializer
 from rest_framework import serializers
 
+from .models import ResourceRole
 from .plugin.model import Plugin
 from .plugin.serializer import PluginSerializer
 from .serializers import AccountMergeRequestSerializer
@@ -13,6 +16,7 @@ from .serializers import (
     AnnotationSerializer,
     InstalledAppSerializer,
     LabGroupReferenceSerializer,
+    ResourcePermissionSerializer,
     UserOrcidProfileSerializer,
     UserSerializer,
     WhisperModelSerializer,
@@ -664,3 +668,30 @@ class CurrentUserSerializer(serializers.Serializer):
     """The signed-in user."""
 
     user = CurrentUserDetailsSerializer()
+
+
+class BulkResourcePermissionSerializer(serializers.Serializer):
+    users = serializers.ListField(child=serializers.IntegerField(min_value=1), allow_empty=False)
+    role = serializers.ChoiceField(choices=ResourceRole.choices)
+    resource_content_type = serializers.PrimaryKeyRelatedField(queryset=ContentType.objects.all())
+    resource_object_id = serializers.IntegerField(min_value=1)
+
+
+class BulkPermissionErrorSerializer(serializers.Serializer):
+    user = serializers.IntegerField()
+    error = serializers.CharField()
+
+
+class BulkResourcePermissionResultSerializer(serializers.Serializer):
+    created = ResourcePermissionSerializer(many=True)
+    errors = BulkPermissionErrorSerializer(many=True)
+
+
+class ResourceReferenceQuerySerializer(serializers.Serializer):
+    resource_content_type = serializers.PrimaryKeyRelatedField(queryset=ContentType.objects.all())
+    resource_object_id = serializers.IntegerField(min_value=1)
+
+
+class RemoteHostConnectionSerializer(serializers.Serializer):
+    success = serializers.BooleanField()
+    message = serializers.CharField()

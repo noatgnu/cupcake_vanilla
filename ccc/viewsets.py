@@ -21,13 +21,14 @@ from django.contrib.auth.models import User
 from django.contrib.auth.tokens import default_token_generator
 from django.core.mail import send_mail
 from django.core.signing import TimestampSigner
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Q
 from django.http import HttpResponse
 from django.utils.dateparse import parse_datetime
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 
+import requests
 from django_filters.rest_framework import DjangoFilterBackend
 from django_filters.views import FilterMixin
 from drf_spectacular.types import OpenApiTypes
@@ -51,7 +52,10 @@ from .api_schema import (
     ApplyWifiSerializer,
     AuthConfigSerializer,
     BlockDevicesSerializer,
+    BulkResourcePermissionResultSerializer,
+    BulkResourcePermissionSerializer,
     CommandOutputSerializer,
+    DetailSerializer,
     DuplicateAccountsSerializer,
     EmailChangeRequestedSerializer,
     ErrorOrFieldErrors,
@@ -78,7 +82,9 @@ from .api_schema import (
     PublicSiteConfigSerializer,
     RegistrationStatusSerializer,
     RemoteAccessStatusSerializer,
+    RemoteHostConnectionSerializer,
     RemoveMemberSerializer,
+    ResourceReferenceQuerySerializer,
     RunBackupSerializer,
     ScratchToggledSerializer,
     StorageStatusSerializer,
@@ -2065,6 +2071,46 @@ class RemoteHostViewSet(viewsets.ModelViewSet):
     search_fields = ["host_name", "host_description"]
     filterset_fields = ["host_protocol"]
 
+    @extend_schema(tags=["remote-hosts"], request=None, responses={200: RemoteHostConnectionSerializer})
+    @action(detail=True, methods=["post"])
+    def test_connection(self, request, pk=None):
+        host = self.get_object()
+        if host.host_protocol not in ("http", "https"):
+            return Response({"success": False, "message": f"Unsupported protocol {host.host_protocol}."})
+        base_url = f"{host.host_protocol}://{host.host_name}:{host.host_port}/api/v1"
+        try:
+            reachable = requests.get(f"{base_url}/site-config/public/", timeout=5, allow_redirects=False)
+        except requests.RequestException as error:
+            return Response({"success": False, "message": f"Could not reach {host.host_name}: {type(error).__name__}."})
+        if reachable.status_code != 200:
+            return Response(
+                {"success": False, "message": f"{host.host_name} answered with status {reachable.status_code}."}
+            )
+        if not host.host_token:
+            return Response(
+                {
+                    "success": True,
+                    "message": f"{host.host_name} is reachable. No token is saved, so sign-in was not checked.",
+                }
+            )
+        try:
+            signed_in = requests.get(
+                f"{base_url}/auth/profile/",
+                headers={"Authorization": f"DeviceToken {host.host_token}"},
+                timeout=5,
+                allow_redirects=False,
+            )
+        except requests.RequestException as error:
+            return Response({"success": False, "message": f"Could not reach {host.host_name}: {type(error).__name__}."})
+        if signed_in.status_code == 200:
+            return Response({"success": True, "message": f"{host.host_name} is reachable and accepts the saved token."})
+        return Response(
+            {
+                "success": False,
+                "message": f"{host.host_name} rejected the saved token (status {signed_in.status_code}).",
+            }
+        )
+
 
 class ResourcePermissionViewSet(viewsets.ModelViewSet):
     """
@@ -2143,6 +2189,61 @@ class ResourcePermissionViewSet(viewsets.ModelViewSet):
             self.request.user, instance.resource_content_type, instance.resource_object_id
         )
         instance.delete()
+
+    @extend_schema(
+        tags=["resource-permissions"],
+        request=BulkResourcePermissionSerializer,
+        responses={201: BulkResourcePermissionResultSerializer, 400: FieldErrorsSerializer, 403: DetailSerializer},
+    )
+    @action(detail=False, methods=["post"])
+    def bulk_create(self, request):
+        body = BulkResourcePermissionSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        content_type = body.validated_data["resource_content_type"]
+        object_id = body.validated_data["resource_object_id"]
+        role = body.validated_data["role"]
+        self._require_resource_manage_access(request.user, content_type, object_id)
+        user_ids = list(dict.fromkeys(body.validated_data["users"]))
+        users = get_user_model().objects.in_bulk(user_ids)
+        created = []
+        errors = []
+        with transaction.atomic():
+            for user_id in user_ids:
+                user = users.get(user_id)
+                if user is None:
+                    errors.append({"user": user_id, "error": "User does not exist."})
+                    continue
+                permission, _ = ResourcePermission.objects.update_or_create(
+                    resource_content_type=content_type,
+                    resource_object_id=object_id,
+                    user=user,
+                    defaults={"role": role, "granted_by": request.user},
+                )
+                created.append(permission)
+        return Response(
+            {
+                "created": ResourcePermissionSerializer(created, many=True, context={"request": request}).data,
+                "errors": errors,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @extend_schema(
+        tags=["resource-permissions"],
+        parameters=[ResourceReferenceQuerySerializer],
+        responses={200: ResourcePermissionSerializer(many=True), 400: FieldErrorsSerializer, 403: DetailSerializer},
+    )
+    @action(detail=False, methods=["get"])
+    def by_resource(self, request):
+        query = ResourceReferenceQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        content_type = query.validated_data["resource_content_type"]
+        object_id = query.validated_data["resource_object_id"]
+        self._require_resource_manage_access(request.user, content_type, object_id)
+        permissions = ResourcePermission.objects.filter(
+            resource_content_type=content_type, resource_object_id=object_id
+        ).select_related("user", "granted_by", "resource_content_type")
+        return Response(ResourcePermissionSerializer(permissions, many=True, context={"request": request}).data)
 
 
 class DeletionLogViewSet(viewsets.ReadOnlyModelViewSet):
