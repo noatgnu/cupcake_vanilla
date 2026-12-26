@@ -6,6 +6,7 @@ import io
 import json
 import tempfile
 import uuid
+from datetime import timezone as dt_timezone
 from pathlib import Path
 
 from django.conf import settings
@@ -14,6 +15,7 @@ from django.db import models, transaction
 from django.db.models import Count, Min, Q
 from django.http import HttpResponse
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from django_filters.rest_framework import DjangoFilterBackend
 from django_filters.views import FilterMixin
@@ -1847,10 +1849,44 @@ class MetadataColumnViewSet(FilterMixin, viewsets.ModelViewSet):
 
         return Response(response_data)
 
+    def _check_expected_updated_at(self, column, raw_expected):
+        if raw_expected is None or raw_expected == "":
+            return None
+        if not isinstance(raw_expected, str):
+            return Response(
+                {"error": "Invalid expected_updated_at timestamp."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        parsed = parse_datetime(raw_expected)
+        if parsed is None:
+            return Response(
+                {"error": "Invalid expected_updated_at timestamp."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if timezone.is_naive(parsed):
+            parsed = timezone.make_aware(parsed, dt_timezone.utc)
+        if column.updated_at is not None and column.updated_at != parsed:
+            return Response(
+                {
+                    "error": "This metadata column was updated on the server since your last sync.",
+                    "code": "metadata_column_conflict",
+                    "column_id": column.id,
+                    "server_updated_at": column.updated_at.isoformat(),
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        return None
+
     @extend_schema(
         tags=["metadata-columns"],
         request=ColumnValueUpdateSerializer,
-        responses={200: ColumnValueUpdatedSerializer, 400: ErrorSerializer, 403: ErrorSerializer, 500: ErrorSerializer},
+        responses={
+            200: ColumnValueUpdatedSerializer,
+            400: ErrorSerializer,
+            403: ErrorSerializer,
+            409: ErrorSerializer,
+            500: ErrorSerializer,
+        },
     )
     @action(detail=True, methods=["post"])
     def update_column_value(self, request, pk=None):
@@ -1885,6 +1921,10 @@ class MetadataColumnViewSet(FilterMixin, viewsets.ModelViewSet):
                 {"error": "Permission denied: cannot edit this metadata table"},
                 status=status.HTTP_403_FORBIDDEN,
             )
+
+        conflict_response = self._check_expected_updated_at(column, request.data.get("expected_updated_at"))
+        if conflict_response is not None:
+            return conflict_response
 
         value = request.data.get("value", "")
         sample_indices = request.data.get("sample_indices")  # List of 1-based sample numbers or null
@@ -1944,7 +1984,12 @@ class MetadataColumnViewSet(FilterMixin, viewsets.ModelViewSet):
     @extend_schema(
         tags=["metadata-columns"],
         request=BulkSampleValuesSerializer,
-        responses={200: BulkSampleValuesUpdatedSerializer, 400: ErrorSerializer, 403: ErrorSerializer},
+        responses={
+            200: BulkSampleValuesUpdatedSerializer,
+            400: ErrorSerializer,
+            403: ErrorSerializer,
+            409: ErrorSerializer,
+        },
     )
     @action(detail=True, methods=["post"])
     def bulk_update_sample_values(self, request, pk=None):
@@ -1975,6 +2020,10 @@ class MetadataColumnViewSet(FilterMixin, viewsets.ModelViewSet):
                 {"error": "Permission denied: cannot edit this metadata table"},
                 status=status.HTTP_403_FORBIDDEN,
             )
+
+        conflict_response = self._check_expected_updated_at(column, request.data.get("expected_updated_at"))
+        if conflict_response is not None:
+            return conflict_response
 
         updates = request.data.get("updates", [])
         if not updates or not isinstance(updates, list):

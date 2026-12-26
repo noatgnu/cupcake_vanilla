@@ -524,6 +524,7 @@ class ColumnValueUpdateSerializer(serializers.Serializer):
         child=serializers.IntegerField(min_value=1), required=False, allow_null=True, help_text="1-based"
     )
     value_type = serializers.ChoiceField(choices=["default", "sample_specific", "replace_all"], default="default")
+    expected_updated_at = serializers.DateTimeField(required=False, allow_null=True)
 
 
 class ColumnValueChangesSerializer(serializers.Serializer):
@@ -556,6 +557,7 @@ class BulkSampleValuesSerializer(serializers.Serializer):
     """Values for several samples."""
 
     updates = SampleValueSerializer(many=True)
+    expected_updated_at = serializers.DateTimeField(required=False, allow_null=True)
 
 
 class FailedSampleUpdateSerializer(serializers.Serializer):
