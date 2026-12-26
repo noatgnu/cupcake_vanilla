@@ -25,6 +25,7 @@ from .models import (
     StoredReagent,
     StoredReagentAnnotation,
 )
+from .serializers import queue_annotation_transcription
 
 
 class InstrumentAnnotationChunkedUploadView(AnnotationChunkedUploadView):
@@ -158,18 +159,6 @@ class InstrumentJobAnnotationChunkedUploadView(AnnotationChunkedUploadView):
     permission_classes = [IsAuthenticated]
     parser_classes = [MultiPartParser]
 
-    def _create_annotation_from_upload(
-        self, upload, annotation_text, annotation_type, folder, user, auto_transcribe=True
-    ):
-        """Create annotation and queue CCM transcription if needed."""
-        from ccm.serializers import queue_annotation_transcription
-
-        annotation = super()._create_annotation_from_upload(
-            upload, annotation_text, annotation_type, folder, user, auto_transcribe
-        )
-        queue_annotation_transcription(annotation, auto_transcribe)
-        return annotation
-
     def on_completion(self, uploaded_file, request):
         """
         Handle completion and automatically create instrument job annotation junction.
@@ -242,6 +231,7 @@ class InstrumentJobAnnotationChunkedUploadView(AnnotationChunkedUploadView):
                 order=order,
                 role=role,
             )
+            queue_annotation_transcription(annotation, auto_transcribe)
 
             result = {
                 "annotation_id": annotation.id,

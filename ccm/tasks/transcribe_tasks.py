@@ -14,8 +14,19 @@ from django_rq import job
 
 from ccc.models import Annotation, AsyncTaskStatus
 from ccm.notification_service import ccm_notification_service
+from ccrv.transcription_vocabulary import _apply_spoken_forms, _build_prompt, _vocabulary_for_annotation
 
 logger = logging.getLogger(__name__)
+
+
+def _recording_vocabulary(annotation):
+    try:
+        words, spoken_forms = _vocabulary_for_annotation(annotation)
+    except Exception:
+        logger.warning(f"Could not gather dictation terms for annotation {annotation.id}", exc_info=True)
+        return "", {}
+    return _build_prompt(words), spoken_forms
+
 
 print("=== TRANSCRIBE DEBUG: transcribe_tasks.py module loaded with DEBUG logging ===")
 print(f"=== TRANSCRIBE DEBUG: Module file: {__file__} ===")
@@ -95,6 +106,10 @@ def transcribe_audio(
             "-ovtt",
         ]
 
+        prompt, spoken_forms = _recording_vocabulary(annotation)
+        if prompt:
+            cmd.extend(["--prompt", prompt])
+
         if language != "auto":
             cmd.extend(["-l", language])
 
@@ -120,7 +135,7 @@ def transcribe_audio(
 
         print(f"=== TRANSCRIBE DEBUG: Reading VTT from {temporary_vtt_path}")
         with open(temporary_vtt_path, "r", encoding="utf-8") as f:
-            vtt_content = f.read()
+            vtt_content = _apply_spoken_forms(f.read(), spoken_forms)
 
         print(f"=== TRANSCRIBE DEBUG: VTT content length: {len(vtt_content)}")
         detected_language = language if language != "auto" else "en"
@@ -256,6 +271,10 @@ def transcribe_audio_from_video(
             "-ovtt",
         ]
 
+        prompt, spoken_forms = _recording_vocabulary(annotation)
+        if prompt:
+            cmd.extend(["--prompt", prompt])
+
         if language != "auto":
             cmd.extend(["-l", language])
 
@@ -277,7 +296,7 @@ def transcribe_audio_from_video(
 
         print(f"=== TRANSCRIBE DEBUG: Reading VTT from {temporary_vtt_path}")
         with open(temporary_vtt_path, "r", encoding="utf-8") as f:
-            vtt_content = f.read()
+            vtt_content = _apply_spoken_forms(f.read(), spoken_forms)
 
         print(f"=== TRANSCRIBE DEBUG: VTT content length: {len(vtt_content)}")
         detected_language = language if language != "auto" else "en"

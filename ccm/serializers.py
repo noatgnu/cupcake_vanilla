@@ -1042,7 +1042,7 @@ class InstrumentJobAnnotationSerializer(serializers.ModelSerializer):
     annotation_name = serializers.CharField(source="annotation.name", read_only=True)
     annotation_type = serializers.CharField(source="annotation.annotation_type", read_only=True)
     annotation_text = serializers.CharField(source="annotation.annotation", required=False, allow_blank=True)
-    annotation_user = serializers.CharField(source="annotation.user.username", read_only=True)
+    annotation_user = serializers.CharField(source="annotation.owner.username", read_only=True, default=None)
     transcribed = serializers.BooleanField(source="annotation.transcribed", read_only=True)
     transcription = serializers.CharField(
         source="annotation.transcription", required=False, allow_blank=True, allow_null=True

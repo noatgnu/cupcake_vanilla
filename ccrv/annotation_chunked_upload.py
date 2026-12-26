@@ -99,7 +99,6 @@ class StepAnnotationChunkedUploadView(AnnotationChunkedUploadView):
                 request.user,
                 auto_transcribe,
             )
-            queue_annotation_transcription(annotation, auto_transcribe)
 
             order = StepAnnotation.objects.filter(session=session, step=step).count()
 
@@ -109,6 +108,7 @@ class StepAnnotationChunkedUploadView(AnnotationChunkedUploadView):
                 annotation=annotation,
                 order=order,
             )
+            queue_annotation_transcription(annotation, auto_transcribe)
 
             result = {
                 "annotation_id": annotation.id,
@@ -184,7 +184,6 @@ class SessionAnnotationChunkedUploadView(AnnotationChunkedUploadView):
                 request.user,
                 auto_transcribe,
             )
-            queue_annotation_transcription(annotation, auto_transcribe)
 
             order = SessionAnnotation.objects.filter(session=session).count()
 
@@ -193,6 +192,7 @@ class SessionAnnotationChunkedUploadView(AnnotationChunkedUploadView):
                 annotation=annotation,
                 order=order,
             )
+            queue_annotation_transcription(annotation, auto_transcribe)
 
             result = {
                 "annotation_id": annotation.id,
@@ -275,7 +275,6 @@ class SessionAnnotationFolderChunkedUploadView(AnnotationChunkedUploadView):
                 request.user,
                 auto_transcribe,
             )
-            queue_annotation_transcription(annotation, auto_transcribe)
 
             order = SessionAnnotationFolder.objects.filter(session=session, folder=folder).count()
 
@@ -284,6 +283,7 @@ class SessionAnnotationFolderChunkedUploadView(AnnotationChunkedUploadView):
                 folder=folder,
                 order=order,
             )
+            queue_annotation_transcription(annotation, auto_transcribe)
 
             result = {
                 "annotation_id": annotation.id,

@@ -14,8 +14,18 @@ from django_rq import job
 
 from ccc.models import Annotation, AsyncTaskStatus
 from ccrv.notification_service import ccrv_notification_service
+from ccrv.transcription_vocabulary import _apply_spoken_forms, _build_prompt, _vocabulary_for_annotation
 
 logger = logging.getLogger(__name__)
+
+
+def _session_vocabulary(annotation):
+    try:
+        words, spoken_forms = _vocabulary_for_annotation(annotation)
+    except Exception:
+        logger.warning(f"Could not gather dictation terms for annotation {annotation.id}", exc_info=True)
+        return "", {}
+    return _build_prompt(words), spoken_forms
 
 
 @job("transcribe", timeout="1h")
@@ -86,6 +96,10 @@ def transcribe_audio(
             "-ovtt",
         ]
 
+        prompt, spoken_forms = _session_vocabulary(annotation)
+        if prompt:
+            cmd.extend(["--prompt", prompt])
+
         if language != "auto":
             cmd.extend(["-l", language])
 
@@ -100,7 +114,7 @@ def transcribe_audio(
         logger.info("Whisper.cpp completed successfully")
 
         with open(temporary_vtt_path, "r", encoding="utf-8") as f:
-            vtt_content = f.read()
+            vtt_content = _apply_spoken_forms(f.read(), spoken_forms)
 
         detected_language = language if language != "auto" else "en"
         if "detected language:" in result.stderr.lower():
@@ -233,6 +247,10 @@ def transcribe_audio_from_video(
             "-ovtt",
         ]
 
+        prompt, spoken_forms = _session_vocabulary(annotation)
+        if prompt:
+            cmd.extend(["--prompt", prompt])
+
         if language != "auto":
             cmd.extend(["-l", language])
 
@@ -247,7 +265,7 @@ def transcribe_audio_from_video(
         logger.info("Whisper.cpp completed successfully")
 
         with open(temporary_vtt_path, "r", encoding="utf-8") as f:
-            vtt_content = f.read()
+            vtt_content = _apply_spoken_forms(f.read(), spoken_forms)
 
         detected_language = language if language != "auto" else "en"
         if "detected language:" in result.stderr.lower():

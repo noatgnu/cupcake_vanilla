@@ -2132,17 +2132,21 @@ class InstrumentJobAnnotationViewSet(ModelViewSet):
         """
         Retrigger transcription and translation for audio/video annotations.
 
-        Only available to admin and staff users.
+        Staff and admin users can always retrigger. The annotation's author can request
+        a transcription while the annotation has not been transcribed yet.
         Clears existing transcription data and queues a new transcription task.
         """
-        if not (request.user.is_staff or request.user.is_superuser):
-            raise PermissionDenied("Only staff and admin users can retrigger transcription")
-
         instrument_job_annotation = self.get_object()
         annotation = instrument_job_annotation.annotation
 
         if not annotation:
             return Response({"error": "No annotation found"}, status=status.HTTP_404_NOT_FOUND)
+
+        if not (request.user.is_staff or request.user.is_superuser):
+            if not instrument_job_annotation.can_edit(request.user):
+                raise PermissionDenied("You cannot request transcription for this annotation")
+            if annotation.transcribed:
+                raise PermissionDenied("Only staff and admin users can retrigger an existing transcription")
 
         if annotation.annotation_type not in ["audio", "video"]:
             return Response(
