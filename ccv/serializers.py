@@ -60,6 +60,12 @@ class MetadataColumnSerializer(serializers.ModelSerializer):
         source="metadata_table.name", read_only=True, allow_null=True, default=None
     )
     template_name = serializers.CharField(source="template.name", read_only=True, allow_null=True, default=None)
+    validators = serializers.JSONField(source="template.validators", read_only=True, allow_null=True, default=list)
+    input_type = serializers.CharField(source="template.input_type", read_only=True, allow_null=True, default=None)
+    units = serializers.JSONField(source="template.units", read_only=True, allow_null=True, default=list)
+    custom_validation_rules = serializers.JSONField(
+        source="template.custom_validation_rules", read_only=True, allow_null=True, default=dict
+    )
     display_name = serializers.SerializerMethodField()
 
     class Meta:
@@ -88,11 +94,25 @@ class MetadataColumnSerializer(serializers.ModelSerializer):
             "suggested_values",
             "enable_typeahead",
             "possible_default_values",
+            "validators",
+            "input_type",
+            "units",
+            "custom_validation_rules",
             "staff_only",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["created_at", "updated_at", "suggested_values", "possible_default_values", "display_name"]
+        read_only_fields = [
+            "created_at",
+            "updated_at",
+            "suggested_values",
+            "possible_default_values",
+            "validators",
+            "input_type",
+            "units",
+            "custom_validation_rules",
+            "display_name",
+        ]
 
     def validate_ontology_type(self, value):
         """The key of a vocabulary the requesting user can use in the column's table, or empty."""
