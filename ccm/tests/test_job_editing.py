@@ -37,12 +37,13 @@ class JobEditingTests(APITestCase):
     def test_the_groups_members_can_edit_when_no_staff_are_assigned(self):
         self.assertEqual(self.edit(self.member).status_code, 200)
 
-    def test_only_the_assigned_staff_can_edit_once_staff_are_assigned(self):
+    def test_the_groups_members_can_still_edit_once_staff_are_assigned(self):
         LabGroupPermission.objects.create(lab_group=self.core, user=self.member, can_process_jobs=True)
         self.job.staff.add(self.member)
-        self.assertEqual(self.edit(self.submitter).status_code, 403)
+        self.assertEqual(self.edit(self.submitter).status_code, 200)
         response = self.edit(self.member)
         self.assertEqual(response.status_code, 200, response.data)
+        self.assertIn(self.edit(self.outsider).status_code, (403, 404))
 
     def test_people_outside_the_job_cannot_edit_it(self):
         self.assertIn(self.edit(self.outsider).status_code, (403, 404))

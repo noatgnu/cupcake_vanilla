@@ -178,7 +178,13 @@ from .models import (
     VocabularyTerm,
 )
 from .ontology_registry import registry
-from .permissions import MetadataColumnAccessPermission, MetadataTableAccessPermission
+from .permissions import (
+    MetadataColumnAccessPermission,
+    MetadataTableAccessPermission,
+    _can_edit_job_staff_only_columns,
+    _effective_import_type,
+    _staff_only_job,
+)
 from .sdrf_defaults import (
     CLEAVAGE_AGENTS,
     INSTRUMENT_MODELS,
@@ -245,6 +251,8 @@ from .serializers import (
 )
 from .tasks.export_utils import export_excel_template_data, export_sdrf_data, favourite_lab_group_ids
 from .tasks.import_utils import (
+    _column_is_writable_for_import_type,
+    _deletable_columns_for_import_type,
     apply_column_override,
     compute_column_override_diff,
     import_sdrf_data_bulk,
@@ -322,7 +330,8 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
         For list views, only shows metadata tables with source_app='ccv'.
         For detail views (accessing by ID), allows access to CCM tables too.
         """
-        queryset = super().get_queryset().select_related("owner", "lab_group")
+        base_queryset = super().get_queryset().select_related("owner", "lab_group")
+        queryset = base_queryset
 
         # For list views, only show CCV metadata tables
         # For detail views, allow access to CCM tables through permission classes
@@ -359,6 +368,9 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
                 queryset = queryset.filter(owner=user)
         else:
             queryset = queryset.filter(visibility=ResourceVisibility.PUBLIC)
+
+        if self.action != "list" and self.request.user.is_authenticated:
+            queryset = (queryset | base_queryset.filter(source_app="ccm")).distinct()
 
         owner_id = self.request.query_params.get("owner_id")
         if owner_id:
@@ -1242,22 +1254,13 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
         permission_denied_columns = []
         deleted_columns = []
 
+        job = _staff_only_job(metadata_table)
+        can_edit_staff_only = job is None or _can_edit_job_staff_only_columns(request.user, job)
+
         for column in columns:
-            if metadata_table.source_app == "ccm":
-                if hasattr(metadata_table, "instrument_jobs") and metadata_table.instrument_jobs.exists():
-                    job = metadata_table.instrument_jobs.first()
-                    if column.staff_only:
-                        assigned_staff = job.staff.all()
-                        has_assigned_staff = (
-                            assigned_staff.exists() if hasattr(assigned_staff, "exists") else len(assigned_staff) > 0
-                        )
-                        if has_assigned_staff:
-                            if request.user not in assigned_staff:
-                                permission_denied_columns.append({"id": column.id, "name": column.name})
-                                continue
-                            if job.lab_group and not job.lab_group.is_member(request.user):
-                                permission_denied_columns.append({"id": column.id, "name": column.name})
-                                continue
+            if column.staff_only and not can_edit_staff_only:
+                permission_denied_columns.append({"id": column.id, "name": column.name})
+                continue
 
             deleted_columns.append({"id": column.id, "name": column.name})
             column.delete()
@@ -1282,7 +1285,7 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
         """
         Mark or unmark multiple columns as staff-only.
 
-        For InstrumentJob metadata tables, only assigned staff can modify staff_only status.
+        For InstrumentJob metadata tables, only site staff, assigned staff, or lab group members can modify staff_only status.
         """
         metadata_table = self.get_object()
         column_ids = request.data.get("column_ids", [])
@@ -1308,22 +1311,13 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
         permission_denied_columns = []
         updated_columns = []
 
-        for column in columns:
-            if metadata_table.source_app == "ccm":
-                if hasattr(metadata_table, "instrument_jobs") and metadata_table.instrument_jobs.exists():
-                    job = metadata_table.instrument_jobs.first()
-                    assigned_staff = job.staff.all()
-                    has_assigned_staff = (
-                        assigned_staff.exists() if hasattr(assigned_staff, "exists") else len(assigned_staff) > 0
-                    )
+        job = _staff_only_job(metadata_table)
+        can_edit_staff_only = job is None or _can_edit_job_staff_only_columns(request.user, job)
 
-                    if has_assigned_staff:
-                        if request.user not in assigned_staff:
-                            permission_denied_columns.append({"id": column.id, "name": column.name})
-                            continue
-                        if job.lab_group and not job.lab_group.is_member(request.user):
-                            permission_denied_columns.append({"id": column.id, "name": column.name})
-                            continue
+        for column in columns:
+            if not can_edit_staff_only:
+                permission_denied_columns.append({"id": column.id, "name": column.name})
+                continue
 
             column.staff_only = staff_only
             column.save(update_fields=["staff_only"])
@@ -4002,7 +3996,10 @@ class MetadataManagementViewSet(viewsets.GenericViewSet):
                 request.user,
                 replace_existing=data.get("replace_existing", False),
                 create_pools=data.get("create_pools", True),
-                import_type=data.get("import_type", "user_metadata"),
+                override_sample_count=data.get("override_sample_count", False),
+                import_type=_effective_import_type(
+                    data.get("import_type", "user_metadata"), request.user, metadata_table
+                ),
             )
         except Exception as e:
             return Response({"error": f"Import failed: {str(e)}"}, status=status.HTTP_400_BAD_REQUEST)
@@ -4153,9 +4150,11 @@ class MetadataManagementViewSet(viewsets.GenericViewSet):
                         status=status.HTTP_403_FORBIDDEN,
                     )
 
+            import_type = _effective_import_type(data.get("import_type", "user_metadata"), request.user, metadata_table)
+
             # Clear existing columns if replace_existing is True
             if data.get("replace_existing"):
-                metadata_table.columns.all().delete()
+                _deletable_columns_for_import_type(metadata_table, import_type).delete()
                 metadata_table.sample_pools.all().delete()
 
             # Combine main and hidden data (original CUPCAKE logic)
@@ -4191,11 +4190,9 @@ class MetadataManagementViewSet(viewsets.GenericViewSet):
                         break
 
                 # Try to get existing column or create new one
-                if id_from_map > 0:
-                    try:
-                        metadata_column = MetadataColumn.objects.get(id=id_from_map)
-                    except MetadataColumn.DoesNotExist:
-                        metadata_column = self._create_column_from_header(header, False, metadata_table, n)
+                existing_column = metadata_table.columns.filter(id=id_from_map).first() if id_from_map > 0 else None
+                if existing_column is not None:
+                    metadata_column = existing_column
                 else:
                     metadata_column = self._create_column_from_header(header, False, metadata_table, n)
 
@@ -4212,13 +4209,9 @@ class MetadataManagementViewSet(viewsets.GenericViewSet):
                         break
 
                 # Try to get existing column or create new one
-                if id_from_map > 0:
-                    try:
-                        metadata_column = MetadataColumn.objects.get(id=id_from_map)
-                    except MetadataColumn.DoesNotExist:
-                        metadata_column = self._create_column_from_header(
-                            header, True, metadata_table, len(main_headers) + n
-                        )
+                existing_column = metadata_table.columns.filter(id=id_from_map).first() if id_from_map > 0 else None
+                if existing_column is not None:
+                    metadata_column = existing_column
                 else:
                     metadata_column = self._create_column_from_header(
                         header, True, metadata_table, len(main_headers) + n
@@ -4229,6 +4222,8 @@ class MetadataManagementViewSet(viewsets.GenericViewSet):
 
             # Process data to populate column values and modifiers (exact original CUPCAKE logic)
             for i, metadata_column in enumerate(created_columns):
+                if not _column_is_writable_for_import_type(metadata_column, import_type):
+                    continue
                 metadata_value_map = {}
 
                 # Process each data row for this column

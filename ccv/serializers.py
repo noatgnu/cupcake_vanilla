@@ -498,6 +498,10 @@ class MetadataImportSerializer(serializers.Serializer):
     )
     create_pools = serializers.BooleanField(default=True, help_text="Whether to create sample pools from SDRF data")
     replace_existing = serializers.BooleanField(default=False, help_text="Whether to replace existing metadata columns")
+    override_sample_count = serializers.BooleanField(
+        default=False,
+        help_text="Set the table's sample count to the number of rows in the file instead of keeping the larger count",
+    )
     apply_schema_templates = serializers.BooleanField(
         default=False,
         help_text=(

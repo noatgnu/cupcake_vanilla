@@ -209,6 +209,27 @@ def _column_is_writable_for_import_type(metadata_column, import_type: str) -> bo
     return True
 
 
+def _staff_only_names(columns):
+    return {column.name.lower() for column in columns if column.staff_only}
+
+
+def _restore_staff_only_flag(metadata_column, staff_only_names):
+    if not metadata_column.staff_only and metadata_column.name.lower() in staff_only_names:
+        metadata_column.staff_only = True
+        metadata_column.save(update_fields=["staff_only"])
+
+
+def _move_unmatched_columns_after_import(metadata_table, imported_columns):
+    imported_ids = {column.id for column in imported_columns}
+    leftovers = metadata_table.columns.exclude(id__in=imported_ids).order_by("column_position", "id")
+    next_position = len(imported_columns)
+    for column in leftovers:
+        if column.column_position != next_position:
+            column.column_position = next_position
+            column.save(update_fields=["column_position"])
+        next_position += 1
+
+
 def _find_or_create_matching_column(
     clean_name, metadata_type, metadata_table, table_template, column_position, occurrence_number
 ):
@@ -280,6 +301,7 @@ def _find_or_create_matching_column(
                 auto_generated=template_column.auto_generated,
                 not_applicable=template_column.not_applicable,
                 not_available=template_column.not_available,
+                staff_only=template_column.staff_only,
             )
         else:
             metadata_column = MetadataColumn.objects.create(
@@ -633,8 +655,11 @@ def import_sdrf_data(
 
         table_template = _get_table_template(metadata_table)
 
+        replaced_staff_only_names = set()
         if replace_existing:
-            _deletable_columns_for_import_type(metadata_table, import_type).delete()
+            deletable_columns = _deletable_columns_for_import_type(metadata_table, import_type)
+            replaced_staff_only_names = _staff_only_names(deletable_columns)
+            deletable_columns.delete()
             metadata_table.sample_pools.all().delete()
 
         # Remove SN= rows from data before general processing
@@ -689,7 +714,11 @@ def import_sdrf_data(
                 name, metadata_type, metadata_table, table_template, i, column_name_usage[name]
             )
 
+            _restore_staff_only_flag(metadata_column, replaced_staff_only_names)
             created_columns.append(metadata_column)
+
+        if replace_existing:
+            _move_unmatched_columns_after_import(metadata_table, created_columns)
 
         columns_updated = 0
         for i, metadata_column in enumerate(created_columns):
@@ -1025,8 +1054,11 @@ def import_sdrf_data_bulk(
 
         table_template = _get_table_template(metadata_table)
 
+        replaced_staff_only_names = set()
         if replace_existing:
-            _deletable_columns_for_import_type(metadata_table, import_type).delete()
+            deletable_columns = _deletable_columns_for_import_type(metadata_table, import_type)
+            replaced_staff_only_names = _staff_only_names(deletable_columns)
+            deletable_columns.delete()
             metadata_table.sample_pools.all().delete()
 
         sn_data = []
@@ -1076,7 +1108,11 @@ def import_sdrf_data_bulk(
                 name, metadata_type, metadata_table, table_template, i, column_name_usage[name]
             )
 
+            _restore_staff_only_flag(metadata_column, replaced_staff_only_names)
             created_columns.append(metadata_column)
+
+        if replace_existing:
+            _move_unmatched_columns_after_import(metadata_table, created_columns)
 
         post_save.disconnect(sync_hidden_property_to_pool_columns, sender=MetadataColumn)
         try:
@@ -1504,8 +1540,11 @@ def import_excel_data(
             if pool_object_map_ws.max_row > 1:
                 pool_object_map_data = [list(row) for row in pool_object_map_ws.iter_rows(min_row=2, values_only=True)]
 
+        replaced_staff_only_names = set()
         if replace_existing:
-            _deletable_columns_for_import_type(metadata_table, import_type).delete()
+            deletable_columns = _deletable_columns_for_import_type(metadata_table, import_type)
+            replaced_staff_only_names = _staff_only_names(deletable_columns)
+            deletable_columns.delete()
             metadata_table.sample_pools.all().delete()
 
         all_data = []
@@ -1592,6 +1631,7 @@ def import_excel_data(
             else:
                 columns_updated += 1
 
+            _restore_staff_only_flag(metadata_column, replaced_staff_only_names)
             created_columns.append(metadata_column)
 
             if not _column_is_writable_for_import_type(metadata_column, import_type):

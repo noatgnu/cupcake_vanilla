@@ -82,11 +82,9 @@ class MetadataTableAccessPermission(BasePermission):
                 return hasattr(job, "user") and job.user == user
 
             # Non-draft permissions
-            if user.is_staff or user.is_superuser:
-                return True
             if hasattr(job, "user") and job.user == user:
                 return True
-            if hasattr(job, "staff") and user in job.staff.all():
+            if _can_edit_job_staff_only_columns(user, job):
                 return True
         except (AttributeError, ImportError):
             # CCM models not available or error accessing job attributes
@@ -101,14 +99,14 @@ class MetadataTableAccessPermission(BasePermission):
 
         Rules:
         - Draft status: Job owner can edit
-        - If staff assigned: Only staff members (who must be in lab_group if lab_group exists) can edit
-        - If no staff but lab_group exists: lab_group members can edit
-        - Django staff/superuser: Same rules as regular users (must be owner/assigned)
+        - After submission: site staff, assigned staff, and lab_group members can edit
         """
         try:
             # Job owner can edit in draft status
             if hasattr(job, "user") and hasattr(job, "status"):
                 if job.user == user and job.status == "draft":
+                    return True
+                if job.status != "draft" and _can_edit_job_staff_only_columns(user, job):
                     return True
 
             # Check if there are staff assigned to this job
@@ -137,6 +135,49 @@ class MetadataTableAccessPermission(BasePermission):
             pass
 
         return False
+
+
+def _can_edit_job_staff_only_columns(user, job):
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_staff or user.is_superuser:
+        return True
+    if hasattr(job, "staff") and job.staff.filter(id=user.id).exists():
+        return True
+    lab_group = getattr(job, "lab_group", None)
+    return bool(lab_group and lab_group.is_member(user))
+
+
+def _staff_only_job(metadata_table):
+    if metadata_table is None or metadata_table.source_app != "ccm":
+        return None
+    if not hasattr(metadata_table, "instrument_jobs"):
+        return None
+    return metadata_table.instrument_jobs.first()
+
+
+def _can_edit_job_table(user, metadata_table):
+    job = _staff_only_job(metadata_table)
+    if job is None or getattr(job, "status", None) == "draft":
+        return False
+    if metadata_table.is_locked and not (user.is_staff or user.is_superuser):
+        return False
+    return _can_edit_job_staff_only_columns(user, job)
+
+
+def _can_edit_staff_only_columns(user, metadata_table):
+    job = _staff_only_job(metadata_table)
+    if job is not None:
+        return _can_edit_job_staff_only_columns(user, job)
+    return user.is_staff or user.is_superuser
+
+
+def _effective_import_type(requested_import_type, user, metadata_table):
+    if requested_import_type not in ("staff_metadata", "both"):
+        return "user_metadata"
+    if not _can_edit_staff_only_columns(user, metadata_table):
+        return "user_metadata"
+    return requested_import_type
 
 
 class MetadataColumnAccessPermission(BasePermission):
@@ -191,13 +232,4 @@ class MetadataColumnAccessPermission(BasePermission):
         return user.is_staff or user.is_superuser
 
     def _can_edit_staff_only_column(self, user, metadata_table):
-        """Check if user can edit staff_only columns."""
-        if metadata_table is None:
-            return user.is_staff or user.is_superuser
-
-        if metadata_table.source_app == "ccm":
-            if hasattr(metadata_table, "instrument_jobs") and metadata_table.instrument_jobs.exists():
-                job = metadata_table.instrument_jobs.first()
-                return hasattr(job, "staff") and user in job.staff.all()
-
-        return user.is_staff or user.is_superuser
+        return _can_edit_staff_only_columns(user, metadata_table)

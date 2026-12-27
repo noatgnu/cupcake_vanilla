@@ -14,6 +14,7 @@ from ccc.annotation_chunked_upload import (
     AnnotationFileUploadSerializer,
 )
 from ccc.models import AnnotationFolder
+from ccv.permissions import _can_edit_job_staff_only_columns
 
 from .models import (
     Instrument,
@@ -197,7 +198,7 @@ class InstrumentJobAnnotationChunkedUploadView(AnnotationChunkedUploadView):
             if not role:
                 user = request.user
                 is_owner = instrument_job.user == user
-                is_staff = user in instrument_job.staff.all()
+                is_staff = _can_edit_job_staff_only_columns(user, instrument_job)
 
                 if is_owner and not is_staff:
                     role = "user"

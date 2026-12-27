@@ -17,6 +17,7 @@ from ccc.chunked_upload import BaseChunkedUpload, ChunkedUploadSchema
 from ccc.models import AsyncTaskStatus
 
 from .models import MetadataTable
+from .permissions import _effective_import_type
 from .tasks.import_tasks import import_excel_task, import_sdrf_task
 from .tasks.validation_tasks import validate_sdrf_file_task
 from .utils import DEFAULT_SCHEMA_NAMES
@@ -159,6 +160,9 @@ class MetadataChunkedUploadView(ChunkedUploadView):
                             {"error": "Permission denied: cannot edit this metadata table"},
                             status=status.HTTP_403_FORBIDDEN,
                         )
+                    import_type = _effective_import_type(
+                        request.data.get("import_type", "both"), request.user, metadata_table
+                    )
                     if file_ext in [".xlsx", ".xls"]:
                         task_type = "IMPORT_EXCEL"
                         task_status = AsyncTaskStatus.objects.create(
@@ -183,7 +187,7 @@ class MetadataChunkedUploadView(ChunkedUploadView):
                             task_id=str(task_status.id),
                             chunked_upload_id=str(uploaded_file.id),
                             override_sample_count=override_sample_count,
-                            import_type="both",
+                            import_type=import_type,
                         )
 
                         # Update task with RQ job ID (if job was returned)
@@ -217,7 +221,7 @@ class MetadataChunkedUploadView(ChunkedUploadView):
                             task_id=str(task_status.id),
                             chunked_upload_id=str(uploaded_file.id),
                             override_sample_count=override_sample_count,
-                            import_type="both",
+                            import_type=import_type,
                         )
 
                         # Update task with RQ job ID (if job was returned)

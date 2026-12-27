@@ -19,6 +19,7 @@ from simple_history.models import HistoricalRecords
 
 from ccc.models import AbstractResource, LabGroup, ResourceType
 from ccv.ontology_registry import registry
+from ccv.permissions import _can_edit_job_table
 
 
 class BaseMetadataTable(AbstractResource):
@@ -162,6 +163,11 @@ class MetadataTable(BaseMetadataTable):
         if not self.resource_type:
             self.resource_type = ResourceType.METADATA_TABLE
         super().save(*args, **kwargs)
+
+    def can_edit(self, user):
+        if super().can_edit(user):
+            return True
+        return bool(user and user.is_authenticated) and _can_edit_job_table(user, self)
 
     def get_column_count(self):
         """Gets the number of metadata columns in this table.

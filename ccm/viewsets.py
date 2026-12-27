@@ -27,6 +27,7 @@ from ccc.serializers import AnnotationFolderSerializer
 from ccrv.models import SessionAnnotation
 from ccrv.permissions import visible_through_session
 from ccv.models import LabGroup, MetadataColumn, MetadataTableTemplate
+from ccv.permissions import _can_edit_job_staff_only_columns
 from ccv.serializers import MetadataColumnSerializer, MetadataTableSerializer
 
 from .api_schema import (
@@ -563,11 +564,7 @@ class InstrumentJobViewSet(BaseViewSet):
         job = InstrumentJob.objects.get(pk=pk)
 
         # Check permissions: owner, assigned staff, or lab_group member
-        can_complete = (
-            job.user == request.user
-            or request.user in job.staff.all()
-            or (job.lab_group and job.lab_group.is_member(request.user))
-        )
+        can_complete = job.user == request.user or _can_edit_job_staff_only_columns(request.user, job)
 
         if not can_complete:
             raise PermissionDenied("You don't have permission to complete this job")
@@ -598,11 +595,7 @@ class InstrumentJobViewSet(BaseViewSet):
         job = InstrumentJob.objects.get(pk=pk)
 
         # Check permissions: owner, assigned staff, or lab_group member
-        can_cancel = (
-            job.user == request.user
-            or request.user in job.staff.all()
-            or (job.lab_group and job.lab_group.is_member(request.user))
-        )
+        can_cancel = job.user == request.user or _can_edit_job_staff_only_columns(request.user, job)
 
         if not can_cancel:
             raise PermissionDenied("You don't have permission to cancel this job")
@@ -2078,7 +2071,7 @@ class InstrumentJobAnnotationViewSet(ModelViewSet):
         if not role:
             user = self.request.user
             is_owner = instrument_job.user == user
-            is_staff = user in instrument_job.staff.all()
+            is_staff = _can_edit_job_staff_only_columns(user, instrument_job)
 
             if is_owner and not is_staff:
                 role = "user"

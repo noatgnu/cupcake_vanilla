@@ -17,6 +17,7 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from ccc.models import Annotation, AsyncTaskStatus, LabGroup, LabGroupPermission, SiteConfig
+from ccv.permissions import _can_edit_job_staff_only_columns
 
 logger = logging.getLogger(__name__)
 
@@ -260,15 +261,15 @@ class InstrumentJobSerializer(serializers.ModelSerializer):
 
     def get_can_edit_staff_only_columns(self, obj) -> bool:
         """
-        Whether the requesting user can edit the job's staff-only columns and its details after submission.
+        Whether the requesting user can edit the job's staff-only columns.
 
-        Site staff can, and so do the people who run the job: its assigned staff or, with none assigned, the direct
-        members of its lab group. A job without a metadata table has no columns to edit.
+        Site staff can, and so do its assigned staff and the members of its lab group. A job without a metadata
+        table has no columns to edit.
         """
         request = self.context.get("request")
-        if not request or not request.user.is_authenticated or not obj.metadata_table:
+        if not request or not obj.metadata_table:
             return False
-        return request.user.is_staff or request.user.is_superuser or obj.runs_the_job(request.user)
+        return _can_edit_job_staff_only_columns(request.user, obj)
 
     class Meta:
         model = InstrumentJob

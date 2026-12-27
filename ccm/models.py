@@ -5,6 +5,7 @@ from django.utils import timezone
 from simple_history.models import HistoricalRecords
 
 from ccc.models import LabGroup, SiteConfig
+from ccv.permissions import _can_edit_job_staff_only_columns
 
 
 class Instrument(models.Model):
@@ -1213,12 +1214,11 @@ class InstrumentJob(models.Model):
         """
         Whether the user runs this job.
 
-        That is one of its assigned staff or, with none assigned, a direct member of its lab group.
+        That is one of its assigned staff or a member of its lab group.
         """
-        assigned = self.staff.all()
-        if assigned.exists():
-            return assigned.filter(id=user.id).exists()
-        return bool(self.lab_group and self.lab_group.members.filter(id=user.id).exists())
+        if self.staff.filter(id=user.id).exists():
+            return True
+        return bool(self.lab_group and self.lab_group.is_member(user))
 
     def can_user_view_metadata(self, user):
         """
@@ -1258,9 +1258,7 @@ class InstrumentJob(models.Model):
 
         Permission rules:
         - Draft stage: Job owner can edit
-        - If staff assigned: Only staff members (who must be in lab_group if lab_group exists) can edit
-        - If no staff but lab_group exists: lab_group members can edit
-        - Django staff/superuser: Same rules as regular users (must be owner/assigned)
+        - After submission: site staff, assigned staff, and lab_group members can edit
 
         Args:
             user: User instance
@@ -1273,6 +1271,8 @@ class InstrumentJob(models.Model):
 
         # Job owner can edit in draft status
         if self.user == user and self.status == "draft":
+            return True
+        if self.status != "draft" and _can_edit_job_staff_only_columns(user, self):
             return True
 
         # Check if there are staff assigned to this job
@@ -1472,7 +1472,7 @@ class InstrumentJob(models.Model):
 
         Permission rules:
         - Draft stage: Only job owner can edit
-        - After draft: Only assigned lab_group members or assigned staff can edit
+        - After draft: site staff, assigned staff, and lab_group members can edit
 
         Args:
             user: User instance
@@ -1818,19 +1818,7 @@ class InstrumentJobAnnotation(models.Model):
         if self.instrument_job.user == user:
             return True
 
-        # Check staff-only metadata edit permission
-        assigned_staff = self.instrument_job.staff.all()
-        has_assigned_staff = assigned_staff.exists() if hasattr(assigned_staff, "exists") else len(assigned_staff) > 0
-
-        if has_assigned_staff:
-            # Only assigned staff can view
-            return user in assigned_staff
-        else:
-            # No staff assigned, lab_group members can view
-            if self.instrument_job.lab_group:
-                return self.instrument_job.lab_group.members.filter(id=user.id).exists()
-
-        return False
+        return _can_edit_job_staff_only_columns(user, self.instrument_job)
 
     def can_edit(self, user):
         """
@@ -1858,19 +1846,7 @@ class InstrumentJobAnnotation(models.Model):
         if self.instrument_job.user == user:
             return True
 
-        # Check staff-only metadata edit permission
-        assigned_staff = self.instrument_job.staff.all()
-        has_assigned_staff = assigned_staff.exists() if hasattr(assigned_staff, "exists") else len(assigned_staff) > 0
-
-        if has_assigned_staff:
-            # Only assigned staff can create
-            return user in assigned_staff
-        else:
-            # No staff assigned, lab_group direct members can create
-            if self.instrument_job.lab_group:
-                return self.instrument_job.lab_group.members.filter(id=user.id).exists()
-
-        return False
+        return _can_edit_job_staff_only_columns(user, self.instrument_job)
 
     def __str__(self):
         return f"{self.instrument_job} - {self.annotation}"
