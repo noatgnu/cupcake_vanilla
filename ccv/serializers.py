@@ -38,7 +38,7 @@ from .models import (
     VocabularyTerm,
 )
 from .ontology_registry import registry
-from .utils import DEFAULT_SCHEMA_NAMES
+from .utils import ANNOTATION_TOOL_PATTERN, DEFAULT_SCHEMA_NAMES
 
 
 def validate_vocabulary_key(value, user=None, metadata_table=None):
@@ -469,6 +469,15 @@ class MetadataExportSerializer(serializers.Serializer):
     )
     validate_sdrf = serializers.BooleanField(
         default=False, help_text="Validate the SDRF export and report the results in X-SDRF-Validation-* headers"
+    )
+    include_annotation_tool = serializers.BooleanField(
+        default=False,
+        help_text="Write the application and version into comment[sdrf annotation tool] on every row of an SDRF export",
+    )
+    annotation_tool = serializers.RegexField(
+        regex=ANNOTATION_TOOL_PATTERN,
+        required=False,
+        help_text="The application and version to write, such as cupcake-ios v1.4.0; defaults to this server's Cupcake",
     )
     pool_ids = serializers.ListField(
         child=serializers.IntegerField(),

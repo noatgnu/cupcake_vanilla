@@ -16,11 +16,47 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple, TypedDict
 
+from django.conf import settings
+
 import pandas as pd
 from sdrf_pipelines.sdrf.schemas import SchemaRegistry, SchemaValidator
 from sdrf_pipelines.sdrf.sdrf import read_sdrf
 
+from . import __version__ as package_version
 from .models import FavouriteMetadataOption, MetadataColumn, MetadataTable, SamplePool, Schema
+
+ANNOTATION_TOOL_HEADER = "comment[sdrf annotation tool]"
+ANNOTATION_TOOL_HEADERS = (ANNOTATION_TOOL_HEADER, "comment[tool metadata]")
+ANNOTATION_TOOL_PATTERN = r"^[\w-]+ v[\d.]+[\w.-]*$"
+
+
+def _cupcake_annotation_tool() -> str:
+    version = settings.CUPCAKE_VERSION or package_version
+    return f"cupcake v{version}"
+
+
+def _requested_annotation_tool(data) -> Optional[str]:
+    if not data.get("include_annotation_tool"):
+        return None
+    return data.get("annotation_tool") or _cupcake_annotation_tool()
+
+
+def _with_annotation_tool(rows: List[List[Any]], tool: str) -> List[List[Any]]:
+    if not rows:
+        return rows
+    headers = [str(header).strip().lower() for header in rows[0]]
+    matches = [i for i, header in enumerate(headers) if header in ANNOTATION_TOOL_HEADERS]
+    if matches:
+        kept = [i for i in range(len(headers)) if i not in matches[1:]]
+        first = kept.index(matches[0])
+        trimmed = [[row[i] if i < len(row) else "" for i in kept] for row in rows]
+        return [trimmed[0][:first] + [ANNOTATION_TOOL_HEADER] + trimmed[0][first + 1 :]] + [
+            row[:first] + [tool] + row[first + 1 :] for row in trimmed[1:]
+        ]
+    index = next((i for i, header in enumerate(headers) if header.startswith("factor value[")), len(headers))
+    return [rows[0][:index] + [ANNOTATION_TOOL_HEADER] + rows[0][index:]] + [
+        row[:index] + [tool] + row[index:] for row in rows[1:]
+    ]
 
 
 class VariationSpecRange(TypedDict, total=False):

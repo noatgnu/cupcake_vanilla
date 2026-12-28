@@ -264,6 +264,7 @@ from .tasks.vocabulary_tasks import import_vocabulary_task
 from .utils import (
     AutofillSpecValidator,
     SampleVariationGenerator,
+    _requested_annotation_tool,
     apply_ontology_mapping_to_column,
     create_pool_metadata_from_table_columns,
     detect_ontology_type,
@@ -4485,6 +4486,7 @@ class MetadataManagementViewSet(viewsets.GenericViewSet):
             metadata_column_ids=data.get("metadata_column_ids"),
             include_pools=data.get("include_pools", False),
             validate_sdrf=data.get("validate_sdrf", False),
+            annotation_tool=_requested_annotation_tool(data),
         )
         response = HttpResponse(result["sdrf_content"], content_type="text/tab-separated-values")
         safe_filename = "".join(c for c in metadata_table.name if c.isalnum() or c in (" ", "-", "_")).rstrip()

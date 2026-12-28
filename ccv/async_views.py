@@ -47,7 +47,7 @@ from ccv.tasks import (
     import_sdrf_task,
     validate_metadata_table_task,
 )
-from ccv.utils import DEFAULT_SCHEMA_NAMES
+from ccv.utils import DEFAULT_SCHEMA_NAMES, _requested_annotation_tool
 
 
 class AsyncTaskViewSet(viewsets.ReadOnlyModelViewSet):
@@ -401,6 +401,8 @@ class AsyncExportViewSet(viewsets.GenericViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        annotation_tool = _requested_annotation_tool(data)
+
         # Create task record
         task = AsyncTaskStatus.objects.create(
             task_type="EXPORT_SDRF",
@@ -408,6 +410,7 @@ class AsyncExportViewSet(viewsets.GenericViewSet):
             metadata_table=metadata_table,
             parameters={
                 "include_pools": data.get("include_pools", True),
+                "annotation_tool": annotation_tool,
             },
         )
 
@@ -418,6 +421,7 @@ class AsyncExportViewSet(viewsets.GenericViewSet):
             metadata_column_ids=data.get("metadata_column_ids"),
             include_pools=data.get("include_pools", False),
             task_id=str(task.id),
+            annotation_tool=annotation_tool,
         )
 
         # Update task with job ID

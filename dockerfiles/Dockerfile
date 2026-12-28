@@ -1,6 +1,8 @@
 FROM python:3.12-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
+ARG CUPCAKE_VERSION=""
+ENV CUPCAKE_VERSION=${CUPCAKE_VERSION}
 
 # Install PostgreSQL client (same as main CUPCAKE)
 RUN curl https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor | tee /etc/apt/trusted.gpg.d/apt.postgresql.org.gpg > /dev/null

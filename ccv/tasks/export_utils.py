@@ -22,7 +22,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 
 from ccc.models import LabGroup
 from ccv.models import FavouriteMetadataOption, MetadataColumn, MetadataTable, SamplePool
-from ccv.utils import sort_metadata, sort_pool_metadata
+from ccv.utils import _with_annotation_tool, sort_metadata, sort_pool_metadata
 from ccv.utils import validate_sdrf as validate_sdrf_data
 
 
@@ -148,6 +148,7 @@ def export_sdrf_data(
     metadata_column_ids: Optional[List[int]] = None,
     include_pools: bool = True,
     validate_sdrf: bool = False,
+    annotation_tool: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Shared utility function for exporting SDRF data.
@@ -161,6 +162,7 @@ def export_sdrf_data(
         metadata_column_ids: Optional list of column IDs to export
         include_pools: Whether to include sample pools
         validate_sdrf: Whether to validate SDRF format
+        annotation_tool: Optional application and version written into comment[sdrf annotation tool] on every row
 
     Returns:
         Dict containing export results and file content information
@@ -269,6 +271,9 @@ def export_sdrf_data(
 
     if include_pools:
         result_data = _without_pooled_only_rows(result_data, metadata_table)
+
+    if annotation_tool:
+        result_data = _with_annotation_tool(result_data, annotation_tool)
 
     sdrf_content = []
     for row in result_data:

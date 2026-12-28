@@ -133,6 +133,7 @@ jobs:
           build-args: |
             MANUAL_BUNDLE_URL=${{ steps.manual.outputs.url }}
             FRONTEND_COMMIT=${{ steps.source.outputs.commit }}
+            CUPCAKE_VERSION=${{ env.TAG }}
           platforms: linux/${{ matrix.arch }}
           load: true
           tags: ${{ steps.image.outputs.tag }}

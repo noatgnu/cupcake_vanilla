@@ -111,6 +111,7 @@ def export_sdrf_task(
     metadata_column_ids: Optional[List[int]] = None,
     include_pools: bool = True,
     task_id: str = None,
+    annotation_tool: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Async task for exporting SDRF file.
@@ -121,6 +122,7 @@ def export_sdrf_task(
         metadata_column_ids: Optional list of column IDs to export
         include_pools: Whether to include sample pools
         task_id: Optional task identifier for tracking
+        annotation_tool: Optional application and version written into comment[sdrf annotation tool]
 
     Returns:
         Dict with export results and file information
@@ -147,6 +149,7 @@ def export_sdrf_task(
             metadata_column_ids=metadata_column_ids,
             include_pools=include_pools,
             validate_sdrf=False,
+            annotation_tool=annotation_tool,
         )
 
         # Get task and create file result
