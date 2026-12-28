@@ -206,6 +206,7 @@ def export_multiple_sdrf_task(
     include_pools: bool = True,
     validate_sdrf: bool = False,
     task_id: str = None,
+    annotation_tool: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Async task for exporting multiple SDRF files as a ZIP archive.
@@ -240,6 +241,7 @@ def export_multiple_sdrf_task(
             user=user,
             include_pools=include_pools,
             validate_sdrf=validate_sdrf,
+            annotation_tool=annotation_tool,
         )
 
         # Get task and create file result

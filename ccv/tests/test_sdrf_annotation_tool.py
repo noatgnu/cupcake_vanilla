@@ -1,3 +1,5 @@
+import io
+import zipfile
 from unittest import mock
 
 from django.contrib.auth.models import User
@@ -6,7 +8,7 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from ccv.models import MetadataTable
-from ccv.tasks.export_utils import export_sdrf_data
+from ccv.tasks.export_utils import export_multiple_sdrf_data, export_sdrf_data
 from ccv.tasks.import_utils import import_sdrf_data_bulk
 from ccv.tests.test_pool_sdrf_roundtrip import HEADERS
 from ccv.utils import _with_annotation_tool
@@ -174,3 +176,45 @@ class AnnotationToolExportTest(TestCase):
         self.load(HEADERS, SAMPLES)
         _, rows = _parsed(export_sdrf_data(self.table, self.owner, annotation_tool="cupcake v0.0.54")["sdrf_content"])
         self.assertEqual(rows[1]["comment[sdrf annotation tool]"], "cupcake v0.0.54")
+
+    def bulk_export(self, **options):
+        with mock.patch("ccv.async_views.export_multiple_sdrf_task") as task:
+            task.delay.return_value = None
+            response = self.client.post(
+                "/api/v1/async-export/multiple_sdrf_files/",
+                {"metadata_table_ids": [self.table.id], **options},
+                format="json",
+            )
+        return response, task
+
+    def test_the_bulk_export_passes_the_tool_to_the_task(self):
+        self.load(HEADERS, SAMPLES)
+        response, task = self.bulk_export(include_annotation_tool=True, annotation_tool="cupcake v0.0.54")
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(task.delay.call_args.kwargs["annotation_tool"], "cupcake v0.0.54")
+
+    def test_the_bulk_export_leaves_the_tool_out_unless_asked(self):
+        self.load(HEADERS, SAMPLES)
+        response, task = self.bulk_export(annotation_tool="cupcake v0.0.54")
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertIsNone(task.delay.call_args.kwargs["annotation_tool"])
+
+    def test_the_bulk_export_refuses_a_name_outside_the_sdrf_pattern(self):
+        self.load(HEADERS, SAMPLES)
+        response, task = self.bulk_export(include_annotation_tool=True, annotation_tool="Cupcake 1.4")
+        self.assertEqual(response.status_code, 400)
+        task.delay.assert_not_called()
+
+    def test_every_file_in_a_bulk_export_names_the_tool(self):
+        self.load(HEADERS, SAMPLES)
+        second = MetadataTable.objects.create(name="HEp-3 follow-up", owner=self.owner, sample_count=1)
+        import_sdrf_data_bulk(
+            _table_text(HEADERS, SAMPLES), second, self.owner, replace_existing=True, override_sample_count=True
+        )
+        result = export_multiple_sdrf_data([self.table.id, second.id], self.owner, annotation_tool="cupcake v0.0.54")
+        with zipfile.ZipFile(io.BytesIO(result["file_data"])) as archive:
+            names = [name for name in archive.namelist() if name.endswith(".tsv")]
+            self.assertEqual(len(names), 2)
+            for name in names:
+                _, rows = _parsed(archive.read(name).decode())
+                self.assertEqual({row["comment[sdrf annotation tool]"] for row in rows}, {"cupcake v0.0.54"})

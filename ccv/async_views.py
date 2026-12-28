@@ -447,6 +447,7 @@ class AsyncExportViewSet(viewsets.GenericViewSet):
         data = serializer.validated_data
 
         metadata_table_ids = data["metadata_table_ids"]
+        annotation_tool = _requested_annotation_tool(data)
 
         # Check that all tables exist and user has permission
         metadata_tables = []
@@ -475,6 +476,7 @@ class AsyncExportViewSet(viewsets.GenericViewSet):
                 "metadata_table_ids": metadata_table_ids,
                 "include_pools": data.get("include_pools", True),
                 "validate_sdrf": data.get("validate_sdrf", False),
+                "annotation_tool": annotation_tool,
             },
         )
 
@@ -484,6 +486,7 @@ class AsyncExportViewSet(viewsets.GenericViewSet):
             user_id=request.user.id,
             include_pools=data.get("include_pools", True),
             validate_sdrf=data.get("validate_sdrf", False),
+            annotation_tool=annotation_tool,
             task_id=str(task.id),
         )
 

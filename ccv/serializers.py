@@ -1453,6 +1453,15 @@ class BulkExportSerializer(serializers.Serializer):
     )
     include_pools = serializers.BooleanField(default=True, help_text="Whether to include sample pools in export")
     validate_sdrf = serializers.BooleanField(default=False, help_text="Whether to validate SDRF format")
+    include_annotation_tool = serializers.BooleanField(
+        default=False,
+        help_text="Write the application and version into comment[sdrf annotation tool] on every row of each SDRF file",
+    )
+    annotation_tool = serializers.RegexField(
+        regex=ANNOTATION_TOOL_PATTERN,
+        required=False,
+        help_text="The application and version to write, such as cupcake-ios v1.4.0; defaults to this server's Cupcake",
+    )
 
 
 class MetadataValidationSerializer(serializers.Serializer):

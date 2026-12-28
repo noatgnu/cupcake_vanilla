@@ -708,6 +708,7 @@ def export_multiple_sdrf_data(
     user,
     include_pools: bool = True,
     validate_sdrf: bool = False,
+    annotation_tool: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Shared utility function for exporting multiple SDRF files as a ZIP archive.
@@ -750,6 +751,7 @@ def export_multiple_sdrf_data(
                     metadata_column_ids=None,  # Export all columns for bulk export
                     include_pools=include_pools,
                     validate_sdrf=validate_sdrf,
+                    annotation_tool=annotation_tool,
                 )
 
                 # Add file to ZIP
