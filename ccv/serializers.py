@@ -549,38 +549,6 @@ class ColumnOverrideImportSerializer(serializers.Serializer):
     normalize_ontology = serializers.BooleanField(default=True)
 
 
-class ChunkedImportSerializer(serializers.Serializer):
-    """Serializer for chunked import requests."""
-
-    chunked_upload_id = serializers.UUIDField(help_text="ID of the completed chunked upload")
-    metadata_table_id = serializers.IntegerField(help_text="ID of the metadata table to import data into")
-    replace_existing = serializers.BooleanField(default=False, help_text="Whether to replace existing metadata columns")
-    validate_ontologies = serializers.BooleanField(default=True, help_text="Whether to validate ontology terms")
-    create_pools = serializers.BooleanField(
-        default=True, help_text="Whether to create sample pools from detected patterns"
-    )
-
-    def validate_metadata_table_id(self, value):
-        """Validate that the metadata table exists."""
-        try:
-            MetadataTable.objects.get(id=value)
-        except MetadataTable.DoesNotExist:
-            raise serializers.ValidationError("Invalid metadata table ID.")
-        return value
-
-    def validate_chunked_upload_id(self, value):
-        """Validate that the chunked upload exists and is complete."""
-        try:
-            from ccv.chunked_upload import MetadataFileUpload
-
-            upload = MetadataFileUpload.objects.get(id=value)
-            if upload.status != upload.COMPLETE:
-                raise serializers.ValidationError("Chunked upload is not complete.")
-        except MetadataFileUpload.DoesNotExist:
-            raise serializers.ValidationError("Invalid chunked upload ID.")
-        return value
-
-
 class MetadataCollectionSerializer(serializers.Serializer):
     """Serializer for metadata collection requests."""
 

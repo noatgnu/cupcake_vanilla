@@ -1573,6 +1573,25 @@ class InstrumentPermissionViewSet(BaseViewSet):
             Q(user=user) | Q(instrument__user=user) | Q(instrument_id__in=managed_instruments)
         ).distinct()
 
+    def _require_manage(self, instrument):
+        if not instrument.user_can_manage(self.request.user):
+            raise PermissionDenied("You don't have permission to manage access to this instrument")
+
+    def perform_create(self, serializer):
+        self._require_manage(serializer.validated_data["instrument"])
+        serializer.save()
+
+    def perform_update(self, serializer):
+        self._require_manage(serializer.instance.instrument)
+        new_instrument = serializer.validated_data.get("instrument")
+        if new_instrument is not None and new_instrument != serializer.instance.instrument:
+            self._require_manage(new_instrument)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._require_manage(instance.instrument)
+        instance.delete()
+
 
 class InstrumentAnnotationFilter(django_filters.FilterSet):
     """Filter for InstrumentAnnotation with scratched support."""
