@@ -921,8 +921,9 @@ class LabGroupPermissionViewSet(viewsets.ModelViewSet, FilterMixin):
         if user.is_staff:
             return LabGroupPermission.objects.all()
         else:
-            # Users can only see permissions for lab groups they can manage
-            managed_groups = LabGroup.objects.filter(Q(creator=user))
+            managed_groups = LabGroup.objects.filter(
+                Q(creator=user) | Q(lab_group_permissions__user=user, lab_group_permissions__can_manage=True)
+            )
             return LabGroupPermission.objects.filter(lab_group__in=managed_groups)
 
     def perform_create(self, serializer):
