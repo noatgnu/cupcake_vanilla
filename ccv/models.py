@@ -3090,7 +3090,7 @@ class MetadataTableTemplate(BaseMetadataTableTemplate):
                 col.save(update_fields=["column_position"])
 
             # Delete the column if it's not used elsewhere
-            if not column.user_templates.exists() and not column.metadata_table:
+            if not column.ccv_metadatatabletemplate_templates.exists() and not column.metadata_table:
                 column.delete()
 
             return True

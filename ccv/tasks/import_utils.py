@@ -1573,6 +1573,7 @@ def import_excel_data(
         columns_updated = 0
         created_columns = []
         claimed_column_ids = set()
+        table_template = _get_table_template(metadata_table)
 
         for column_id, column_info in id_metadata_column_map.items():
             column_name = column_info["name"] or ""
@@ -1586,31 +1587,25 @@ def import_excel_data(
                 metadata_table, column_id, column_name, column_type, claimed_column_ids
             )
 
-            if not existing_column:
-                template_columns = metadata_table.columns.filter(template__isnull=False).select_related("template")
-                template_column_info = None
-
-                for existing_col in template_columns:
-                    if existing_col.template:
-                        matching_template_col = existing_col.template.column_template.user_templates.filter(
-                            column_name=column_name
-                        ).first()
-
-                        if matching_template_col:
-                            template_column_info = matching_template_col
-                            break
-
-                if template_column_info:
+            if not existing_column and table_template:
+                table_template_column = (
+                    table_template.user_columns.filter(name__iexact=column_name, template__isnull=False)
+                    .select_related("template")
+                    .first()
+                )
+                if table_template_column:
                     defaults.update(
                         {
-                            "ontology_type": template_column_info.ontology_type,
-                            "ontology_options": template_column_info.ontology_options or [],
-                            "custom_ontology_filters": template_column_info.custom_ontology_filters or {},
-                            "enable_typeahead": template_column_info.enable_typeahead,
-                            "excel_validation": template_column_info.excel_validation,
-                            "custom_validation_rules": template_column_info.custom_validation_rules or {},
-                            "api_enhancements": template_column_info.api_enhancements or {},
-                            "template": template_column_info,
+                            "template": table_template_column.template,
+                            "ontology_type": table_template_column.ontology_type,
+                            "ontology_options": table_template_column.ontology_options or [],
+                            "custom_ontology_filters": table_template_column.custom_ontology_filters or {},
+                            "enable_typeahead": table_template_column.enable_typeahead,
+                            "mandatory": table_template_column.mandatory,
+                            "readonly": table_template_column.readonly,
+                            "staff_only": table_template_column.staff_only,
+                            "not_applicable": table_template_column.not_applicable,
+                            "not_available": table_template_column.not_available,
                         }
                     )
 
