@@ -1042,6 +1042,22 @@ class AutofillSpecValidator:
             column_id = var.get("column_id")
             if column_id and not self.table.columns.filter(id=column_id).exists():
                 self.errors.append(f"Column {column_id} not found in table")
+            var_type = var.get("type")
+            if var_type == "range":
+                start, end, step = var.get("start", 1), var.get("end", 10), var.get("step", 1)
+                if not all(isinstance(value, int) for value in (start, end, step)) or step < 1 or end < start:
+                    self.errors.append(
+                        f"Range for column {column_id} needs whole numbers, a step of at least 1, and end >= start"
+                    )
+            elif var_type == "list":
+                if not var.get("values"):
+                    self.errors.append(f"List for column {column_id} needs at least one value")
+            elif var_type == "pattern":
+                count = var.get("count", 10)
+                if not isinstance(count, int) or count < 1:
+                    self.errors.append(f"Pattern for column {column_id} needs a count of at least 1")
+            elif var_type is not None:
+                self.errors.append(f"Unknown variation type: {var_type}")
 
         return len(self.errors) == 0
 
@@ -1180,23 +1196,26 @@ class SampleVariationGenerator:
         Returns:
             List of MetadataColumn instances to be bulk updated.
         """
-        columns_to_update = []
-
+        columns: Dict[int, MetadataColumn] = {}
+        values: Dict[int, Dict[int, str]] = {}
         for sample_idx in range(1, target_count + 1):
-            variation_idx = (sample_idx - 1) % len(sample_variations)
-            variation = sample_variations[variation_idx]
-
+            variation = sample_variations[(sample_idx - 1) % len(sample_variations)]
             for column_id, value in variation.items():
-                column = self.table.columns.get(id=column_id)
+                if column_id not in columns:
+                    column = self.table.columns.get(id=column_id)
+                    columns[column_id] = column
+                    values[column_id] = sample_modifier_values(column.modifiers)
+                values[column_id][sample_idx] = str(value)
 
-                existing_modifiers = column.modifiers if isinstance(column.modifiers, list) else []
-                new_modifiers = [m for m in existing_modifiers if str(sample_idx) not in m.get("samples", "")]
-                new_modifiers.append({"samples": str(sample_idx), "value": str(value)})
-
-                column.modifiers = new_modifiers
-                columns_to_update.append(column)
-
-        return columns_to_update
+        for column_id, column in columns.items():
+            samples_by_value: Dict[str, List[int]] = {}
+            for sample_idx, value in sorted(values[column_id].items()):
+                samples_by_value.setdefault(value, []).append(sample_idx)
+            column.modifiers = [
+                {"samples": self.table._compress_sample_indices_to_string(samples), "value": value}
+                for value, samples in samples_by_value.items()
+            ]
+        return list(columns.values())
 
     def get_summary(self, sample_variations: List[Dict[int, Any]], fill_strategy: str) -> Dict[str, Any]:
         """

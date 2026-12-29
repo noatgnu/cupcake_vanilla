@@ -10,7 +10,7 @@ from rest_framework.test import APITestCase
 
 from ccc.models import LabGroup
 from ccv.models import MetadataColumn, MetadataTable
-from ccv.utils import AutofillSpecValidator, SampleVariationGenerator
+from ccv.utils import AutofillSpecValidator, SampleVariationGenerator, sample_modifier_values
 
 User = get_user_model()
 
@@ -379,3 +379,67 @@ class AdvancedAutofillAPITest(APITestCase):
         sample_1_label = next((m["value"] for m in label_col.modifiers if "1" in m.get("samples", "")), None)
         self.assertIsNotNone(sample_1_fraction)
         self.assertIsNotNone(sample_1_label)
+
+    def test_advanced_autofill_writes_every_sample_value(self):
+        url = f"/api/v1/metadata-tables/{self.table.pk}/advanced_autofill/"
+        labels = ["TMT126", "TMT127N", "TMT127C"]
+        data = {
+            "template_samples": [1],
+            "target_sample_count": 12,
+            "variations": [
+                {"column_id": self.column1.id, "type": "range", "start": 1, "end": 4, "step": 1},
+                {"column_id": self.column2.id, "type": "list", "values": labels},
+            ],
+            "fill_strategy": "cartesian_product",
+        }
+
+        response = self.client.post(url, data, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.column1.refresh_from_db()
+        self.column2.refresh_from_db()
+        fractions = sample_modifier_values(self.column1.modifiers)
+        label_values = sample_modifier_values(self.column2.modifiers)
+        self.assertEqual(sorted(fractions), list(range(1, 13)))
+        self.assertEqual(sorted(label_values), list(range(1, 13)))
+        combinations = {(fractions[sample], label_values[sample]) for sample in range(1, 13)}
+        self.assertEqual(combinations, {(str(f), label) for f in range(1, 5) for label in labels})
+
+    def test_advanced_autofill_keeps_values_outside_the_target_samples(self):
+        self.column1.modifiers = [{"samples": "1-3", "value": "old"}, {"samples": "10-11", "value": "kept"}]
+        self.column1.save()
+        url = f"/api/v1/metadata-tables/{self.table.pk}/advanced_autofill/"
+        data = {
+            "template_samples": [1],
+            "target_sample_count": 2,
+            "variations": [{"column_id": self.column1.id, "type": "list", "values": ["A", "B"]}],
+            "fill_strategy": "sequential",
+        }
+
+        response = self.client.post(url, data, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.column1.refresh_from_db()
+        self.assertEqual(
+            sample_modifier_values(self.column1.modifiers), {1: "A", 2: "B", 3: "old", 10: "kept", 11: "kept"}
+        )
+        self.assertIn({"samples": "10-11", "value": "kept"}, self.column1.modifiers)
+
+    def test_advanced_autofill_rejects_variations_that_produce_no_values(self):
+        url = f"/api/v1/metadata-tables/{self.table.pk}/advanced_autofill/"
+        bad_variations = [
+            {"column_id": self.column1.id, "type": "range", "start": 5, "end": 1, "step": 1},
+            {"column_id": self.column1.id, "type": "range", "start": 1, "end": 5, "step": 0},
+            {"column_id": self.column1.id, "type": "list", "values": []},
+            {"column_id": self.column1.id, "type": "pattern", "pattern": "F{i}", "count": 0},
+            {"column_id": self.column1.id, "type": "shuffle"},
+        ]
+        for variation in bad_variations:
+            data = {
+                "template_samples": [1],
+                "target_sample_count": 4,
+                "variations": [variation],
+                "fill_strategy": "cartesian_product",
+            }
+            response = self.client.post(url, data, format="json")
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, variation)
