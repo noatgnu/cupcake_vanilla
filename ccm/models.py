@@ -1156,30 +1156,6 @@ class InstrumentJob(models.Model):
         """Check if this job should be billed."""
         return self.status in ["completed"] and (self.instrument_hours > 0 or self.personnel_hours > 0)
 
-    def get_editable_metadata_columns(self, user):
-        """
-        Get metadata columns that a user can edit based on staff_only permissions.
-
-        Args:
-            user: User instance
-
-        Returns:
-            QuerySet of MetadataColumn instances the user can edit
-        """
-        if not self.metadata_table:
-            return None
-
-        # Get all columns for this metadata table
-        columns = self.metadata_table.columns.all()
-
-        # Filter based on staff_only permissions
-        if user and (user.is_staff or user.is_superuser):
-            # Staff can edit all columns
-            return columns
-        else:
-            # Non-staff can only edit non-staff_only columns
-            return columns.filter(staff_only=False)
-
     def check_job_permissions(self, user, action="read"):
         """
         Check if user has permission to perform action on instrument job.
