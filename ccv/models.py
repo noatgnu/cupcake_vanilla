@@ -6,6 +6,8 @@ main CUPCAKE project. It focuses on metadata columns, sample pools,
 templates, and user preferences.
 """
 
+import copy
+
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -944,6 +946,115 @@ class MetadataTable(BaseMetadataTable):
                 column.column_position = index
                 column.save(update_fields=["column_position"])
 
+    COMBINE_COPIED_COLUMN_FIELDS = (
+        "type",
+        "mandatory",
+        "hidden",
+        "readonly",
+        "staff_only",
+        "auto_generated",
+        "ontology_type",
+        "ontology_options",
+        "custom_ontology_filters",
+        "enable_typeahead",
+        "possible_default_values",
+        "suggested_values",
+        "not_applicable",
+        "not_available",
+        "template",
+    )
+
+    @classmethod
+    def _combine_column_fields(cls, source_column: "MetadataColumn") -> dict:
+        """Returns the column settings that a combined table copies from a source column."""
+        return {
+            field: copy.deepcopy(getattr(source_column, field)) if field != "template" else source_column.template
+            for field in cls.COMBINE_COPIED_COLUMN_FIELDS
+        }
+
+    @staticmethod
+    def _combine_sample_values(source_column: "MetadataColumn", sample_count: int) -> list[str]:
+        """Expands a column's default value and modifiers into one value per sample."""
+        values = [source_column.value or ""] * sample_count
+        for modifier in source_column.modifiers or []:
+            if not isinstance(modifier, dict):
+                continue
+            for index in source_column._parse_sample_indices_from_modifier_string(modifier.get("samples", "")):
+                if 1 <= index <= sample_count:
+                    values[index - 1] = modifier.get("value", "") or ""
+        return values
+
+    def _combine_default_and_modifiers(self, values: list[str]) -> tuple[str, list[dict]]:
+        """Turns one value per sample into the most common value plus modifiers for the rest."""
+        if not values:
+            return "", []
+        counts = {}
+        for value in values:
+            counts[value] = counts.get(value, 0) + 1
+        default = max(counts, key=lambda value: (counts[value], -values.index(value)))
+        samples_by_value = {}
+        for index, value in enumerate(values, start=1):
+            if value != default:
+                samples_by_value.setdefault(value, []).append(index)
+        modifiers = [
+            {"samples": self._compress_sample_indices_to_string(samples), "value": value}
+            for value, samples in samples_by_value.items()
+        ]
+        return default, modifiers
+
+    @classmethod
+    def _combine_schema_ids(cls, source_tables: list["MetadataTable"]) -> set[int]:
+        """Collects the schemas behind the source columns' templates."""
+        return {
+            column.template.schema_id
+            for table in source_tables
+            for column in table.columns.select_related("template")
+            if column.template_id and column.template.schema_id
+        }
+
+    def _combine_copy_pool(self, source_pool: "SamplePool", name_prefix: str, sample_offset: int, user=None):
+        """Copies a sample pool into this table, shifting its sample numbers by sample_offset."""
+        pool_name = f"{name_prefix}{source_pool.pool_name}"
+        unique_name = pool_name
+        counter = 1
+        while self.sample_pools.filter(pool_name=unique_name).exists():
+            unique_name = f"{pool_name}_{counter}"
+            counter += 1
+        new_pool = SamplePool.objects.create(
+            metadata_table=self,
+            pool_name=unique_name,
+            pool_description=source_pool.pool_description,
+            pooled_only_samples=[index + sample_offset for index in source_pool.pooled_only_samples],
+            pooled_and_independent_samples=[
+                index + sample_offset for index in source_pool.pooled_and_independent_samples
+            ],
+            template_sample=(
+                source_pool.template_sample + sample_offset if source_pool.template_sample is not None else None
+            ),
+            is_reference=source_pool.is_reference,
+            created_by=user,
+        )
+        for source_pool_column in source_pool.metadata_columns.all():
+            pool_column = MetadataColumn.objects.create(
+                name=source_pool_column.name,
+                value=source_pool_column.value,
+                modifiers=copy.deepcopy(source_pool_column.modifiers) if source_pool_column.modifiers else [],
+                column_position=source_pool_column.column_position,
+                **self._combine_column_fields(source_pool_column),
+            )
+            new_pool.metadata_columns.add(pool_column)
+        return new_pool
+
+    def _combine_finish(self, schema_ids: set[int], apply_schema_reordering: bool):
+        """Orders the combined columns by schema when asked, otherwise keeps their order."""
+        if apply_schema_reordering and schema_ids:
+            try:
+                self.reorder_columns_by_schema(schema_ids=sorted(schema_ids))
+            except Exception:
+                self.normalize_column_positions()
+        else:
+            self.normalize_column_positions()
+
     @classmethod
     def combine_tables_columnwise(
         cls,
@@ -955,9 +1066,14 @@ class MetadataTable(BaseMetadataTable):
     ) -> "MetadataTable":
         """Combines multiple metadata tables column-wise.
 
-        This creates a new table with all columns from the source tables
-        combined side by side. The sample count of the new table is set to
-        the maximum sample count among the source tables.
+        Sample N of every source table describes sample N of the new table, so
+        the columns are placed side by side under their original SDRF names.
+        The new table has as many samples as the largest source table; samples
+        past the end of a smaller table are left empty in that table's columns.
+        A column whose name and per-sample values match a column already taken
+        from an earlier table is not repeated. A column with the same name but
+        different values is kept as another column of that name, as SDRF allows
+        for repeated headers.
 
         Args:
             source_tables (list[MetadataTable]): A list of MetadataTable
@@ -974,135 +1090,49 @@ class MetadataTable(BaseMetadataTable):
             MetadataTable: The new combined metadata table.
 
         Raises:
-            ValueError: If no source tables are provided or other validation
-                errors occur.
+            ValueError: If no source tables or no target name are provided.
         """
         if not source_tables:
             raise ValueError("At least one source table is required")
-
         if not target_name:
             raise ValueError("Target table name is required")
 
-        # Get the maximum sample count from all source tables
-        max_sample_count = max(table.sample_count for table in source_tables)
+        sample_count = max(table.sample_count for table in source_tables)
 
-        # Create the new combined metadata table
-        combined_table = cls.objects.create(
-            name=target_name,
-            description=description or f"Combined table from {len(source_tables)} source tables",
-            sample_count=max_sample_count,
-            owner=user,
-        )
-
-        # Track column position counter and schema IDs
-        column_position = 0
-        schema_ids = set()
-
-        try:
-            # Combine columns from all source tables
-            for table_index, source_table in enumerate(source_tables):
-                table_prefix = f"T{table_index + 1}_" if len(source_tables) > 1 else ""
-
-                for source_column in source_table.columns.order_by("column_position", "name"):
-                    # Create new column with potentially prefixed name to avoid conflicts
-                    new_column_name = f"{table_prefix}{source_column.name}"
-
-                    # Check if a column with this name already exists
-                    existing_column = combined_table.columns.filter(name=new_column_name).first()
-                    if existing_column:
-                        # Add numeric suffix to make it unique
-                        counter = 1
-                        while existing_column:
-                            new_column_name = f"{table_prefix}{source_column.name}_{counter}"
-                            existing_column = combined_table.columns.filter(name=new_column_name).first()
-                            counter += 1
-
-                    # Create the new column
-                    new_column = MetadataColumn.objects.create(
+        with transaction.atomic():
+            combined_table = cls.objects.create(
+                name=target_name,
+                description=description or f"Combined table from {len(source_tables)} source tables",
+                sample_count=sample_count,
+                owner=user,
+            )
+            taken = []
+            position = 0
+            for source_table in source_tables:
+                for source_column in source_table.columns.order_by("column_position", "id"):
+                    values = cls._combine_sample_values(source_column, source_table.sample_count)
+                    values += [""] * (sample_count - len(values))
+                    if (source_column.name, values) in taken:
+                        continue
+                    taken.append((source_column.name, values))
+                    default, modifiers = combined_table._combine_default_and_modifiers(values)
+                    MetadataColumn.objects.create(
                         metadata_table=combined_table,
-                        name=new_column_name,
-                        type=source_column.type,
-                        value=source_column.value,
-                        modifiers=source_column.modifiers.copy() if source_column.modifiers else [],
-                        column_position=column_position,
-                        mandatory=source_column.mandatory,
-                        hidden=source_column.hidden,
-                        field_mask=source_column.field_mask,
-                        ontology_reference=source_column.ontology_reference,
+                        name=source_column.name,
+                        value=default,
+                        modifiers=modifiers,
+                        column_position=position,
+                        **cls._combine_column_fields(source_column),
                     )
+                    position += 1
 
-                    # Copy templates relationship if it exists
-                    if hasattr(source_column, "template") and source_column.template:
-                        new_column.template = source_column.template
-                        new_column.save()
-
-                        # Collect schema IDs for reordering
-                        if source_column.template.template and source_column.template.template.schema:
-                            schema_ids.add(source_column.template.template.schema.id)
-
-                    column_position += 1
-
-            # Combine sample pools from all source tables
             for table_index, source_table in enumerate(source_tables):
-                table_prefix = f"T{table_index + 1}_" if len(source_tables) > 1 else ""
-
+                prefix = f"T{table_index + 1}_" if len(source_tables) > 1 else ""
                 for source_pool in source_table.sample_pools.all():
-                    # Create new pool with prefixed name
-                    new_pool_name = f"{table_prefix}{source_pool.pool_name}"
+                    combined_table._combine_copy_pool(source_pool, prefix, 0, user)
 
-                    # Ensure unique pool name
-                    counter = 1
-                    original_pool_name = new_pool_name
-                    while combined_table.sample_pools.filter(pool_name=new_pool_name).exists():
-                        new_pool_name = f"{original_pool_name}_{counter}"
-                        counter += 1
-
-                    new_pool = SamplePool.objects.create(
-                        metadata_table=combined_table,
-                        pool_name=new_pool_name,
-                        pooled_only_samples=source_pool.pooled_only_samples.copy(),
-                        pooled_and_independent_samples=source_pool.pooled_and_independent_samples.copy(),
-                        is_reference=source_pool.is_reference,
-                    )
-
-                    # Copy pool metadata columns
-                    for source_pool_column in source_pool.metadata_columns.all():
-                        # Find corresponding column in the combined table
-                        target_column_name = f"{table_prefix}{source_pool_column.name}"
-                        target_column = combined_table.columns.filter(name=target_column_name).first()
-
-                        if target_column:
-                            # Create pool column copy
-                            pool_column = MetadataColumn.objects.create(
-                                name=source_pool_column.name,
-                                type=source_pool_column.type,
-                                value=source_pool_column.value,
-                                modifiers=source_pool_column.modifiers.copy() if source_pool_column.modifiers else [],
-                                column_position=source_pool_column.column_position,
-                                mandatory=source_pool_column.mandatory,
-                                hidden=source_pool_column.hidden,
-                                field_mask=source_pool_column.field_mask,
-                                ontology_reference=source_pool_column.ontology_reference,
-                            )
-                            new_pool.metadata_columns.add(pool_column)
-
-            # Apply schema-based column reordering if requested and schemas are available
-            if apply_schema_reordering and schema_ids:
-                try:
-                    combined_table.reorder_columns_by_schema(schema_ids=list(schema_ids))
-                except Exception as e:
-                    print(f"Warning: Failed to reorder columns by schema: {e}")
-                    combined_table.normalize_column_positions()
-            else:
-                # Basic column position normalization
-                combined_table.normalize_column_positions()
-
+            combined_table._combine_finish(cls._combine_schema_ids(source_tables), apply_schema_reordering)
             return combined_table
-
-        except Exception as e:
-            # Clean up on error
-            combined_table.delete()
-            raise Exception(f"Failed to combine tables column-wise: {str(e)}")
 
     @classmethod
     def combine_tables_rowwise(
@@ -1116,8 +1146,13 @@ class MetadataTable(BaseMetadataTable):
     ) -> "MetadataTable":
         """Combines multiple metadata tables row-wise.
 
-        This creates a new table with rows from all source tables stacked
-        vertically.
+        The samples of each source table follow the samples of the one before
+        it. Columns are matched by name, and a name repeated within a table
+        (such as several comment[modification parameters]) is matched by its
+        order. "union" keeps every column, leaving it empty for samples from a
+        table that lacks it; "intersection" keeps only the columns every table
+        has. Each table's default value and per-sample values carry over to
+        its own samples.
 
         Args:
             source_tables (list[MetadataTable]): A list of MetadataTable
@@ -1137,205 +1172,75 @@ class MetadataTable(BaseMetadataTable):
             MetadataTable: The new combined metadata table.
 
         Raises:
-            ValueError: If no source tables are provided or other validation
-                errors occur.
+            ValueError: If no source tables or no target name are provided,
+                the merge strategy is unknown, or no columns would be kept.
         """
         if not source_tables:
             raise ValueError("At least one source table is required")
-
         if not target_name:
             raise ValueError("Target table name is required")
-
         if merge_strategy not in ["union", "intersection"]:
             raise ValueError("Merge strategy must be 'union' or 'intersection'")
 
-        # Analyze columns from all source tables
-        all_column_info = {}  # column_name -> {type, properties, source_tables}
-        schema_ids = set()
-
+        columns_by_key = []
+        keys = []
         for source_table in source_tables:
-            for column in source_table.columns.all():
-                if column.name not in all_column_info:
-                    all_column_info[column.name] = {
-                        "type": column.type,
-                        "mandatory": column.mandatory,
-                        "hidden": column.hidden,
-                        "field_mask": column.field_mask,
-                        "ontology_reference": column.ontology_reference,
-                        "source_tables": [],
-                    }
-                all_column_info[column.name]["source_tables"].append(source_table)
+            seen = {}
+            table_columns = {}
+            for column in source_table.columns.order_by("column_position", "id"):
+                occurrence = seen.get(column.name, 0)
+                seen[column.name] = occurrence + 1
+                key = (column.name, occurrence)
+                table_columns[key] = column
+                if key not in keys:
+                    keys.append(key)
+            columns_by_key.append(table_columns)
 
-                # Collect schema IDs
-                if (
-                    hasattr(column, "template")
-                    and column.template
-                    and column.template.template
-                    and column.template.template.schema
-                ):
-                    schema_ids.add(column.template.template.schema.id)
-
-        # Determine which columns to include based on merge strategy
         if merge_strategy == "intersection":
-            # Only include columns present in ALL source tables
-            columns_to_include = {
-                name: info for name, info in all_column_info.items() if len(info["source_tables"]) == len(source_tables)
-            }
-        else:  # union
-            # Include all columns from all source tables
-            columns_to_include = all_column_info
-
-        if not columns_to_include:
+            keys = [key for key in keys if all(key in table_columns for table_columns in columns_by_key)]
+        if not keys:
             raise ValueError(f"No common columns found for {merge_strategy} merge strategy")
 
-        # Calculate total sample count
-        total_sample_count = sum(table.sample_count for table in source_tables)
-
-        # Create the new combined metadata table
-        combined_table = cls.objects.create(
-            name=target_name,
-            description=description
-            or f"Row-wise combined table from {len(source_tables)} source tables ({merge_strategy})",
-            sample_count=total_sample_count,
-            owner=user,
-        )
-
-        try:
-            # Create columns in the combined table
-            for column_position, (column_name, column_info) in enumerate(columns_to_include.items()):
-                new_column = MetadataColumn.objects.create(
+        with transaction.atomic():
+            combined_table = cls.objects.create(
+                name=target_name,
+                description=description
+                or f"Row-wise combined table from {len(source_tables)} source tables ({merge_strategy})",
+                sample_count=sum(table.sample_count for table in source_tables),
+                owner=user,
+            )
+            for position, key in enumerate(keys):
+                values = []
+                settings_column = None
+                for source_table, table_columns in zip(source_tables, columns_by_key):
+                    source_column = table_columns.get(key)
+                    if source_column is None:
+                        values += [""] * source_table.sample_count
+                        continue
+                    settings_column = settings_column or source_column
+                    values += cls._combine_sample_values(source_column, source_table.sample_count)
+                default, modifiers = combined_table._combine_default_and_modifiers(values)
+                MetadataColumn.objects.create(
                     metadata_table=combined_table,
-                    name=column_name,
-                    type=column_info["type"],
-                    column_position=column_position,
-                    mandatory=column_info["mandatory"],
-                    hidden=column_info["hidden"],
-                    field_mask=column_info["field_mask"],
-                    ontology_reference=column_info["ontology_reference"],
+                    name=key[0],
+                    value=default,
+                    modifiers=modifiers,
+                    column_position=position,
+                    **cls._combine_column_fields(settings_column),
                 )
 
-                # Combine modifiers and values from all source tables
-                combined_modifiers = []
-                sample_offset = 1  # Start from sample 1
-
-                for source_table in source_tables:
-                    source_column = source_table.columns.filter(name=column_name).first()
-
-                    if source_column:
-                        # Use source column's value and modifiers
-                        if not new_column.value:
-                            new_column.value = source_column.value
-
-                        # Adjust sample indices in modifiers
-                        if source_column.modifiers:
-                            for modifier in source_column.modifiers:
-                                if isinstance(modifier, dict) and "samples" in modifier:
-                                    # Parse and adjust sample ranges
-                                    adjusted_modifier = modifier.copy()
-                                    original_samples = modifier["samples"]
-                                    adjusted_ranges = []
-
-                                    for part in original_samples.split(","):
-                                        part = part.strip()
-                                        if "-" in part:
-                                            start, end = map(int, part.split("-"))
-                                            adjusted_ranges.append(
-                                                f"{start + sample_offset - 1}-{end + sample_offset - 1}"
-                                            )
-                                        else:
-                                            sample_idx = int(part)
-                                            adjusted_ranges.append(str(sample_idx + sample_offset - 1))
-
-                                    adjusted_modifier["samples"] = ",".join(adjusted_ranges)
-                                    combined_modifiers.append(adjusted_modifier)
-                    else:
-                        # Column doesn't exist in this source table (union case)
-                        # Add default value for this table's sample range
-                        if merge_strategy == "union":
-                            end_sample = sample_offset + source_table.sample_count - 1
-                            if sample_offset == end_sample:
-                                sample_range = str(sample_offset)
-                            else:
-                                sample_range = f"{sample_offset}-{end_sample}"
-
-                            combined_modifiers.append(
-                                {"samples": sample_range, "value": ""}  # Empty value for missing columns
-                            )
-
-                    sample_offset += source_table.sample_count
-
-                new_column.modifiers = combined_modifiers
-                new_column.save()
-
-            # Combine sample pools with adjusted sample indices
-            sample_offset = 1
+            sample_offset = 0
             for table_index, source_table in enumerate(source_tables):
-                table_prefix = f"T{table_index + 1}_" if len(source_tables) > 1 else ""
-
+                prefix = f"T{table_index + 1}_" if len(source_tables) > 1 else ""
                 for source_pool in source_table.sample_pools.all():
-                    new_pool_name = f"{table_prefix}{source_pool.pool_name}"
-
-                    # Ensure unique pool name
-                    counter = 1
-                    original_pool_name = new_pool_name
-                    while combined_table.sample_pools.filter(pool_name=new_pool_name).exists():
-                        new_pool_name = f"{original_pool_name}_{counter}"
-                        counter += 1
-
-                    # Adjust sample indices for the new table
-                    adjusted_pooled_only = [idx + sample_offset - 1 for idx in source_pool.pooled_only_samples]
-                    adjusted_pooled_independent = [
-                        idx + sample_offset - 1 for idx in source_pool.pooled_and_independent_samples
-                    ]
-
-                    new_pool = SamplePool.objects.create(
-                        metadata_table=combined_table,
-                        pool_name=new_pool_name,
-                        pooled_only_samples=adjusted_pooled_only,
-                        pooled_and_independent_samples=adjusted_pooled_independent,
-                        is_reference=source_pool.is_reference,
-                    )
-
-                    # Copy pool metadata columns for columns that exist in the combined table
-                    for source_pool_column in source_pool.metadata_columns.all():
-                        if source_pool_column.name in columns_to_include:
-                            pool_column = MetadataColumn.objects.create(
-                                name=source_pool_column.name,
-                                type=source_pool_column.type,
-                                value=source_pool_column.value,
-                                modifiers=source_pool_column.modifiers.copy() if source_pool_column.modifiers else [],
-                                column_position=source_pool_column.column_position,
-                                mandatory=source_pool_column.mandatory,
-                                hidden=source_pool_column.hidden,
-                                field_mask=source_pool_column.field_mask,
-                                ontology_reference=source_pool_column.ontology_reference,
-                            )
-                            new_pool.metadata_columns.add(pool_column)
-
+                    combined_table._combine_copy_pool(source_pool, prefix, sample_offset, user)
                 sample_offset += source_table.sample_count
 
-            # Apply schema-based column reordering if requested and schemas are available
-            if apply_schema_reordering and schema_ids:
-                try:
-                    combined_table.reorder_columns_by_schema(schema_ids=list(schema_ids))
-                except Exception as e:
-                    print(f"Warning: Failed to reorder columns by schema: {e}")
-                    combined_table.normalize_column_positions()
-            else:
-                # Basic column position normalization
-                combined_table.normalize_column_positions()
-
-            # Update pooled sample columns if they exist
+            combined_table._combine_finish(cls._combine_schema_ids(source_tables), apply_schema_reordering)
             from .utils import update_pooled_sample_column_for_table
 
             update_pooled_sample_column_for_table(combined_table)
-
             return combined_table
-
-        except Exception as e:
-            # Clean up on error
-            combined_table.delete()
-            raise Exception(f"Failed to combine tables row-wise: {str(e)}")
 
 
 class MetadataColumn(models.Model):

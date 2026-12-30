@@ -822,6 +822,8 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
                 status=status.HTTP_201_CREATED,
             )
 
+        except ValueError as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response(
                 {"error": f"Failed to combine tables: {str(e)}"},
@@ -910,6 +912,8 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
                 status=status.HTTP_201_CREATED,
             )
 
+        except ValueError as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response(
                 {"error": f"Failed to combine tables: {str(e)}"},
