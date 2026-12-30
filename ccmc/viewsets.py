@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import filters, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -67,6 +67,15 @@ class CCMCBasePermission(permissions.BasePermission):
         return request.user and request.user.is_authenticated
 
 
+@extend_schema_view(
+    list=extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "system_only", OpenApiTypes.BOOL, description="Only notifications the server generated (no sender)"
+            )
+        ]
+    )
+)
 class NotificationViewSet(viewsets.ModelViewSet):
     """ViewSet for managing notifications."""
 
@@ -89,11 +98,18 @@ class NotificationViewSet(viewsets.ModelViewSet):
             return Notification.objects.none()
         user = self.request.user
 
-        return (
+        queryset = (
             Notification.objects.filter(Q(recipient=user) | Q(sender=user))
             .exclude(recipient=user, sender__in=blocked_by(user))
             .select_related("recipient", "sender", "content_type")
         )
+        if self.system_only():
+            queryset = queryset.filter(recipient=user, sender__isnull=True)
+        return queryset
+
+    def system_only(self):
+        value = self.request.query_params.get("system_only") or self.request.data.get("system_only")
+        return str(value).lower() in ("true", "1")
 
     def perform_create(self, serializer):
         """Set the sender; staff may notify anyone, others only people they may contact, and not as the system."""
@@ -134,7 +150,14 @@ class NotificationViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(notification)
         return Response(serializer.data)
 
-    @extend_schema(responses={200: NotificationSerializer(many=True)})
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "system_only", OpenApiTypes.BOOL, description="Only notifications the server generated (no sender)"
+            )
+        ],
+        responses={200: NotificationSerializer(many=True)},
+    )
     @action(detail=False, methods=["get"])
     def unread(self, request):
         """Get unread notifications for current user."""
@@ -151,17 +174,34 @@ class NotificationViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(queryset, many=True)
         return Response(serializer.data)
 
-    @extend_schema(request=None, responses={200: NotificationsMarkedReadSerializer})
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "system_only", OpenApiTypes.BOOL, description="Only notifications the server generated (no sender)"
+            )
+        ],
+        request=None,
+        responses={200: NotificationsMarkedReadSerializer},
+    )
     @action(detail=False, methods=["post"])
     def mark_all_read(self, request):
         """Mark all unread notifications as read for current user."""
-        updated_count = Notification.objects.filter(recipient=request.user, read_at__isnull=True).update(
-            read_at=timezone.now(), delivery_status=DeliveryStatus.READ
-        )
+        queryset = Notification.objects.filter(recipient=request.user, read_at__isnull=True)
+        if self.system_only():
+            queryset = queryset.filter(sender__isnull=True)
+        updated_count = queryset.update(read_at=timezone.now(), delivery_status=DeliveryStatus.READ)
 
         return Response({"success": True, "message": f"Marked {updated_count} notifications as read"})
 
-    @extend_schema(filters=False, responses={200: NotificationStatsSerializer})
+    @extend_schema(
+        filters=False,
+        parameters=[
+            OpenApiParameter(
+                "system_only", OpenApiTypes.BOOL, description="Only notifications the server generated (no sender)"
+            )
+        ],
+        responses={200: NotificationStatsSerializer},
+    )
     @action(detail=False, methods=["get"])
     def stats(self, request):
         """Get notification statistics for current user."""
