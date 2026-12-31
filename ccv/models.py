@@ -1555,6 +1555,11 @@ class MetadataColumn(models.Model):
 
         return indices
 
+    def _modifier_sample_indices(self, samples):
+        if isinstance(samples, list):
+            return [int(index) for index in samples if str(index).strip().isdigit()]
+        return self._parse_sample_indices_from_modifier_string(str(samples))
+
     def update_column_value_smart(self, value: str, sample_indices: list[int] = None, value_type: str = "default"):
         """Updates the column value with automatic modifier calculation.
 
@@ -1587,31 +1592,37 @@ class MetadataColumn(models.Model):
             if not self.modifiers:
                 self.modifiers = []
 
-            # Find existing modifier that overlaps with these samples
-            overlapping_modifier = None
-            for i, modifier in enumerate(self.modifiers):
-                if isinstance(modifier, dict) and "samples" in modifier:
-                    existing_samples = self._parse_sample_indices_from_modifier_string(modifier["samples"])
-                    if set(existing_samples) & set(sample_indices):
-                        overlapping_modifier = i
-                        break
+            requested = set(sample_indices)
+            remaining = []
+            for modifier in self.modifiers:
+                if not isinstance(modifier, dict) or "samples" not in modifier:
+                    remaining.append(modifier)
+                    continue
+                existing = self._modifier_sample_indices(modifier["samples"])
+                if not set(existing) & requested:
+                    remaining.append(modifier)
+                    continue
+                kept = [index for index in existing if index not in requested]
+                if kept:
+                    remaining.append({**modifier, "samples": self._format_sample_indices_to_string(kept)})
 
-            if overlapping_modifier is not None:
-                # Update existing modifier
-                self.modifiers[overlapping_modifier]["value"] = value
-                # Update sample range to include all requested samples
-                existing_samples = self._parse_sample_indices_from_modifier_string(
-                    self.modifiers[overlapping_modifier]["samples"]
-                )
-                combined_samples = sorted(set(existing_samples + sample_indices))
-                self.modifiers[overlapping_modifier]["samples"] = self._format_sample_indices_to_string(
-                    combined_samples
-                )
+            target = next(
+                (
+                    position
+                    for position, modifier in enumerate(remaining)
+                    if isinstance(modifier, dict) and "samples" in modifier and modifier.get("value") == value
+                ),
+                None,
+            )
+            if target is not None:
+                combined = set(self._modifier_sample_indices(remaining[target]["samples"])) | requested
+                remaining[target] = {
+                    **remaining[target],
+                    "samples": self._format_sample_indices_to_string(sorted(combined)),
+                }
             else:
-                # Create new modifier
-                sample_range_string = self._format_sample_indices_to_string(sample_indices)
-                new_modifier = {"samples": sample_range_string, "value": value}
-                self.modifiers.append(new_modifier)
+                remaining.append({"samples": self._format_sample_indices_to_string(sorted(requested)), "value": value})
+            self.modifiers = remaining
 
             changes["updated_samples"] = sample_indices
 

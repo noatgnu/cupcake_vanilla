@@ -2,6 +2,7 @@
 Django REST Framework ViewSets for CUPCAKE Vanilla metadata management.
 """
 
+import copy
 import io
 import json
 import tempfile
@@ -1189,19 +1190,13 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
                 column.value = new_value
                 default_updated = True
 
-            # Update modifiers with smart merging
+            modifiers_before = copy.deepcopy(column.modifiers)
             modifier_stats = MetadataColumnViewSet()._replace_value_in_modifiers(column, old_value, new_value)
             total_modifiers_merged += modifier_stats["modifiers_merged"]
             total_modifiers_deleted += modifier_stats["modifiers_deleted"]
             total_samples_reverted_to_default += modifier_stats["samples_reverted_to_default"]
 
-            # Save column if anything changed
-            if (
-                default_updated
-                or modifier_stats["modifiers_merged"] > 0
-                or modifier_stats["modifiers_deleted"] > 0
-                or modifier_stats["samples_reverted_to_default"] > 0
-            ):
+            if default_updated or column.modifiers != modifiers_before:
                 column.save()
                 columns_updated += 1
 
@@ -2144,16 +2139,9 @@ class MetadataColumnViewSet(FilterMixin, viewsets.ModelViewSet):
             return {"modifiers_merged": 0, "modifiers_deleted": 0, "samples_reverted_to_default": 0}
 
         # Find modifiers with old_value and new_value
-        old_modifiers = []
-        new_modifier_idx = None
-        new_modifier_samples = []
-
-        for idx, modifier in enumerate(column.modifiers):
-            if modifier.get("value") == old_value:
-                old_modifiers.append((idx, modifier))
-            elif modifier.get("value") == new_value:
-                new_modifier_idx = idx
-                new_modifier_samples = column._parse_sample_indices_from_modifier_string(modifier.get("samples", ""))
+        old_modifiers = [
+            (idx, modifier) for idx, modifier in enumerate(column.modifiers) if modifier.get("value") == old_value
+        ]
 
         if not old_modifiers:
             return {"modifiers_merged": 0, "modifiers_deleted": 0, "samples_reverted_to_default": 0}
@@ -2180,11 +2168,18 @@ class MetadataColumnViewSet(FilterMixin, viewsets.ModelViewSet):
                 "samples_reverted_to_default": samples_count,
             }
 
-        # Merge with existing new_value modifier or create new one
+        new_modifier_idx = next(
+            (idx for idx, modifier in enumerate(column.modifiers) if modifier.get("value") == new_value),
+            None,
+        )
         if new_modifier_idx is not None:
-            # Merge sample ranges into existing modifier
+            new_modifier = column.modifiers[new_modifier_idx]
+            new_modifier_samples = column._parse_sample_indices_from_modifier_string(new_modifier.get("samples", ""))
             combined_samples = sorted(set(new_modifier_samples + all_old_samples))
-            column.modifiers[new_modifier_idx]["samples"] = column._format_sample_indices_to_string(combined_samples)
+            column.modifiers[new_modifier_idx] = {
+                **new_modifier,
+                "samples": column._format_sample_indices_to_string(combined_samples),
+            }
             return {"modifiers_merged": len(old_modifiers), "modifiers_deleted": 0, "samples_reverted_to_default": 0}
         else:
             # Create new modifier with merged samples
@@ -2236,16 +2231,10 @@ class MetadataColumnViewSet(FilterMixin, viewsets.ModelViewSet):
             column.value = new_value
             default_updated = True
 
-        # Update modifiers with smart merging
+        modifiers_before = copy.deepcopy(column.modifiers)
         modifier_stats = self._replace_value_in_modifiers(column, old_value, new_value)
 
-        # Save column if anything changed
-        if (
-            default_updated
-            or modifier_stats["modifiers_merged"] > 0
-            or modifier_stats["modifiers_deleted"] > 0
-            or modifier_stats["samples_reverted_to_default"] > 0
-        ):
+        if default_updated or column.modifiers != modifiers_before:
             column.save()
 
         # Update pool metadata columns
