@@ -156,6 +156,7 @@ class ReplaceValueEndpointTests(APITestCase):
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["modifiers_merged"], 1)
         self.assertEqual(self.stored_values(), {1: "A", 2: "Z", 3: "B"})
 
     def test_table_replace_with_a_new_value_is_saved(self):

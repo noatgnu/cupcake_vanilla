@@ -2186,7 +2186,7 @@ class MetadataColumnViewSet(FilterMixin, viewsets.ModelViewSet):
             column.modifiers.append(
                 {"samples": column._format_sample_indices_to_string(sorted(set(all_old_samples))), "value": new_value}
             )
-            return {"modifiers_merged": 0, "modifiers_deleted": 0, "samples_reverted_to_default": 0}
+            return {"modifiers_merged": modifiers_deleted, "modifiers_deleted": 0, "samples_reverted_to_default": 0}
 
     @extend_schema(
         tags=["metadata-columns"],
