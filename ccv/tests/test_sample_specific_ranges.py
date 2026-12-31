@@ -10,23 +10,23 @@ from ccv.viewsets import MetadataColumnViewSet
 from tests.factories import MetadataTableFactory, UserFactory
 
 
-def column_with(modifiers):
+def _column_with(modifiers):
     return MetadataColumn(name="characteristics[organism part]", value="D", modifiers=modifiers)
 
 
 class SampleSpecificRangeTests(SimpleTestCase):
     def test_one_sample_inside_a_range_is_split_out(self):
-        column = column_with([{"samples": "1-5", "value": "A"}])
+        column = _column_with([{"samples": "1-5", "value": "A"}])
         column.update_column_value_smart("X", [3], "sample_specific")
         self.assertEqual(sample_modifier_values(column.modifiers), {1: "A", 2: "A", 3: "X", 4: "A", 5: "A"})
 
     def test_several_samples_across_ranges_leave_the_rest_unchanged(self):
-        column = column_with([{"samples": "1-3", "value": "A"}, {"samples": "4-6", "value": "B"}])
+        column = _column_with([{"samples": "1-3", "value": "A"}, {"samples": "4-6", "value": "B"}])
         column.update_column_value_smart("X", [3, 4], "sample_specific")
         self.assertEqual(sample_modifier_values(column.modifiers), {1: "A", 2: "A", 3: "X", 4: "X", 5: "B", 6: "B"})
 
     def test_a_sample_never_ends_up_in_two_modifiers(self):
-        column = column_with([{"samples": "1-2", "value": "A"}, {"samples": "3-4", "value": "B"}])
+        column = _column_with([{"samples": "1-2", "value": "A"}, {"samples": "3-4", "value": "B"}])
         column.update_column_value_smart("A", [3], "sample_specific")
         seen = []
         for modifier in column.modifiers:
@@ -35,22 +35,22 @@ class SampleSpecificRangeTests(SimpleTestCase):
         self.assertEqual(column.modifiers, [{"samples": "1-3", "value": "A"}, {"samples": "4", "value": "B"}])
 
     def test_emptied_modifiers_are_dropped(self):
-        column = column_with([{"samples": "2", "value": "A"}, {"samples": "5", "value": "B"}])
+        column = _column_with([{"samples": "2", "value": "A"}, {"samples": "5", "value": "B"}])
         column.update_column_value_smart("X", [2], "sample_specific")
         self.assertEqual(column.modifiers, [{"samples": "5", "value": "B"}, {"samples": "2", "value": "X"}])
 
     def test_new_samples_outside_any_range_get_their_own_modifier(self):
-        column = column_with([{"samples": "1-2", "value": "A"}])
+        column = _column_with([{"samples": "1-2", "value": "A"}])
         column.update_column_value_smart("X", [5, 6], "sample_specific")
         self.assertEqual(column.modifiers, [{"samples": "1-2", "value": "A"}, {"samples": "5-6", "value": "X"}])
 
     def test_list_style_samples_are_understood(self):
-        column = column_with([{"samples": [1, 2, 3], "value": "A"}])
+        column = _column_with([{"samples": [1, 2, 3], "value": "A"}])
         column.update_column_value_smart("X", [2], "sample_specific")
         self.assertEqual(sample_modifier_values(column.modifiers), {1: "A", 2: "X", 3: "A"})
 
     def test_reported_old_modifiers_are_not_altered(self):
-        column = column_with([{"samples": "1-5", "value": "A"}])
+        column = _column_with([{"samples": "1-5", "value": "A"}])
         changes = column.update_column_value_smart("A", [6], "sample_specific")
         self.assertEqual(changes["old_modifiers"], [{"samples": "1-5", "value": "A"}])
         self.assertEqual(changes["new_modifiers"], [{"samples": "1-6", "value": "A"}])
@@ -99,7 +99,7 @@ class SampleSpecificRangeEndpointTests(APITestCase):
 
 class ReplaceValueInModifiersTests(SimpleTestCase):
     def replace(self, modifiers, old_value, new_value):
-        column = column_with(modifiers)
+        column = _column_with(modifiers)
         stats = MetadataColumnViewSet()._replace_value_in_modifiers(column, old_value, new_value)
         return column, stats
 
