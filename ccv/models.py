@@ -3606,6 +3606,13 @@ class MetadataColumnTemplate(AbstractResource):
             self.resource_type = ResourceType.METADATA_COLUMN_TEMPLATE
         super().save(*args, **kwargs)
 
+    def can_edit(self, user):
+        if super().can_edit(user):
+            return True
+        if not user or not user.is_authenticated or self.is_locked:
+            return False
+        return self.template_shares.filter(user=user, permission_level="edit").exists()
+
     def clean(self):
         """Custom validation for templates."""
         super().clean()
