@@ -205,6 +205,7 @@ class MetadataTableSerializer(serializers.ModelSerializer):
     owner_username = serializers.CharField(source="owner.username", read_only=True, allow_null=True, default=None)
     lab_group_name = serializers.CharField(source="lab_group.name", read_only=True, allow_null=True, default=None)
     can_edit = serializers.SerializerMethodField()
+    can_delete = serializers.SerializerMethodField()
 
     # Field for confirming sample count changes that would remove data
     sample_count_confirmed = serializers.BooleanField(
@@ -236,6 +237,7 @@ class MetadataTableSerializer(serializers.ModelSerializer):
             "column_count",
             "sample_range",
             "can_edit",
+            "can_delete",
             "source_app",
             "share_token",
             "created_at",
@@ -260,6 +262,12 @@ class MetadataTableSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         if request and request.user:
             return obj.can_edit(request.user)
+        return False
+
+    def get_can_delete(self, obj) -> bool:
+        request = self.context.get("request")
+        if request and request.user:
+            return obj.can_delete(request.user)
         return False
 
     def validate(self, attrs):

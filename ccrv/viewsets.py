@@ -1810,7 +1810,7 @@ class SessionAnnotationViewSet(DeletionLogMixin, viewsets.ModelViewSet):
 
         try:
             metadata_table = session_annotation.create_metadata_table()
-            serializer = MetadataTableSerializer(metadata_table)
+            serializer = MetadataTableSerializer(metadata_table, context={"request": request})
             return Response(
                 {"message": "Metadata table created successfully", "metadata_table": serializer.data},
                 status=status.HTTP_201_CREATED,
@@ -1831,7 +1831,7 @@ class SessionAnnotationViewSet(DeletionLogMixin, viewsets.ModelViewSet):
                 {"error": "No metadata table found for this session annotation"}, status=status.HTTP_404_NOT_FOUND
             )
 
-        serializer = MetadataTableSerializer(session_annotation.metadata_table)
+        serializer = MetadataTableSerializer(session_annotation.metadata_table, context={"request": request})
         return Response(serializer.data)
 
     @extend_schema(

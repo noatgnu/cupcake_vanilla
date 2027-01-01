@@ -6,7 +6,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from ccc.models import LabGroup, ResourcePermission, ResourceRole, ResourceVisibility
-from ccv.models import MetadataColumn, MetadataTable
+from ccv.models import MetadataColumn, MetadataTable, MetadataTableTemplate
 
 
 class MetadataTableDetailAccessTest(TestCase):
@@ -102,3 +102,26 @@ class MetadataTableDetailAccessTest(TestCase):
         self.client.force_authenticate(user=self.viewer)
         self.assertEqual(self.client.get("/api/v1/metadata-tables/").data["count"], 0)
         self.assertEqual(self.client.get("/api/v1/metadata-tables/?show_shared=true").data["count"], 1)
+
+    def test_table_reports_what_the_user_can_do(self):
+        expected = {
+            self.owner: (True, True),
+            self.editor: (True, False),
+            self.viewer: (False, False),
+            self.staff: (True, True),
+        }
+        for user, (can_edit, can_delete) in expected.items():
+            data = self.get(user).data
+            self.assertEqual((data["can_edit"], data["can_delete"]), (can_edit, can_delete), user.username)
+
+    def test_a_table_made_from_a_template_reports_owner_rights(self):
+        template = MetadataTableTemplate.objects.create(name="Template", owner=self.viewer)
+        self.client.force_authenticate(user=self.viewer)
+        response = self.client.post(
+            "/api/v1/metadata-table-templates/create_table_from_template/",
+            {"name": "From Template", "template_id": template.id, "sample_count": 2},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertTrue(response.data["can_edit"])
+        self.assertTrue(response.data["can_delete"])

@@ -3092,7 +3092,7 @@ class MetadataTableTemplateViewSet(FilterMixin, viewsets.ModelViewSet):
             )
 
             # Serialize and return the created table
-            serializer = MetadataTableSerializer(metadata_table)
+            serializer = MetadataTableSerializer(metadata_table, context={"request": request})
             return Response(serializer.data, status=status.HTTP_201_CREATED)
 
         except MetadataTableTemplate.DoesNotExist:
@@ -3195,7 +3195,7 @@ class MetadataTableTemplateViewSet(FilterMixin, viewsets.ModelViewSet):
             )
 
             # Serialize and return the created table
-            serializer = MetadataTableSerializer(metadata_table)
+            serializer = MetadataTableSerializer(metadata_table, context={"request": request})
             return Response(serializer.data, status=status.HTTP_201_CREATED)
 
         except Exception as e:
