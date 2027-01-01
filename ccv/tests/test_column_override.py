@@ -64,6 +64,12 @@ class ColumnOverrideTests(TestCase):
         self._override("characteristics[organism part]\tassay name\nheart\trun 1\n\trun 2\nheart\trun 3\n\trun 4\n")
         self.assertEqual(self._values(), {1: "heart", 2: "liver", 3: "heart", 4: "kidney"})
 
+    def test_blank_rows_in_the_middle_keep_their_sample_and_trailing_ones_are_dropped(self):
+        parsed = parse_override_file(b"a\tb\n1\tx\n\t\n3\tz\n\n\t\n", "tsv")
+        self.assertEqual(parsed["rows"], [["1", "x"], ["", ""], ["3", "z"]])
+        self._override("characteristics[organism part]\nheart\n\nbrain\n")
+        self.assertEqual(self._values(), {1: "heart", 2: "liver", 3: "brain", 4: "kidney"})
+
     def test_csv_files_are_split_on_commas_with_quotes(self):
         parsed = parse_override_file(b'source name,characteristics[organism]\n"sample 1","homo sapiens, male"\n', "csv")
         self.assertEqual(parsed["headers"], ["source name", "characteristics[organism]"])

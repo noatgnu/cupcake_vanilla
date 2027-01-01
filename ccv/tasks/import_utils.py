@@ -1819,8 +1819,10 @@ def parse_override_file(content, file_type: str) -> dict:
         if not lines:
             return {"headers": [], "rows": []}
         headers = [h.strip().lower() for h in lines[0]]
-        data_rows = [row for row in lines[1:] if any(cell.strip() for cell in row)]
+        data_rows = lines[1:]
 
+    while data_rows and not any((cell or "").strip() for cell in data_rows[-1]):
+        data_rows.pop()
     return {"headers": headers, "rows": data_rows}
 
 
