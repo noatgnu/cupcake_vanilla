@@ -29,6 +29,7 @@ from ccrv.permissions import visible_through_session
 from ccv.models import LabGroup, MetadataColumn, MetadataTableTemplate
 from ccv.permissions import _can_edit_job_staff_only_columns
 from ccv.serializers import MetadataColumnSerializer, MetadataTableSerializer
+from ccv.viewsets import column_data_with_visible_template
 
 from .api_schema import (
     ColumnValuesSerializer,
@@ -365,6 +366,9 @@ class InstrumentViewSet(DeletionLogMixin, BaseViewSet):
                 mandatory=column_data.get("mandatory", False),
                 hidden=column_data.get("hidden", False),
                 readonly=column_data.get("readonly", False),
+                template_id=column_data_with_visible_template(
+                    {"template_id": column_data.get("template_id")}, request.user
+                ).get("template_id"),
             )
 
             serializer = MetadataColumnSerializer(column)
@@ -1261,6 +1265,9 @@ class StoredReagentViewSet(DeletionLogMixin, BaseViewSet):
                 mandatory=column_data.get("mandatory", False),
                 hidden=column_data.get("hidden", False),
                 readonly=column_data.get("readonly", False),
+                template_id=column_data_with_visible_template(
+                    {"template_id": column_data.get("template_id")}, request.user
+                ).get("template_id"),
             )
 
             serializer = MetadataColumnSerializer(column)
