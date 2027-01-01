@@ -297,6 +297,14 @@ def column_data_with_visible_template(column_data: dict, user) -> dict:
     return column_data
 
 
+def _override_file_type(name_lower: str) -> str:
+    if name_lower.endswith((".xlsx", ".xls")):
+        return "excel"
+    if name_lower.endswith(".csv"):
+        return "csv"
+    return "tsv"
+
+
 @extend_schema_view(
     list=extend_schema(
         parameters=[
@@ -1460,7 +1468,7 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
 
         uploaded = data["file"]
         name_lower = uploaded.name.lower() if uploaded.name else ""
-        file_type = "excel" if name_lower.endswith((".xlsx", ".xls")) else "tsv"
+        file_type = _override_file_type(name_lower)
 
         try:
             content = uploaded.read()
@@ -1525,7 +1533,7 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
 
         uploaded = data["file"]
         name_lower = uploaded.name.lower() if uploaded.name else ""
-        file_type = "excel" if name_lower.endswith((".xlsx", ".xls")) else "tsv"
+        file_type = _override_file_type(name_lower)
 
         try:
             content = uploaded.read()
@@ -1573,7 +1581,7 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
 
         uploaded = data["file"]
         name_lower = uploaded.name.lower() if uploaded.name else ""
-        file_type = "excel" if name_lower.endswith((".xlsx", ".xls")) else "tsv"
+        file_type = _override_file_type(name_lower)
 
         try:
             content = uploaded.read()

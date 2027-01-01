@@ -1,6 +1,7 @@
 """
 Async tasks for CUPCAKE Vanilla metadata table and template column reordering operations.
 """
+import traceback
 from typing import Any, Dict
 
 from django.contrib.auth.models import User
@@ -12,7 +13,7 @@ from ccv.models import MetadataTableTemplate
 from ccv.notification_service import NotificationService
 
 from .base_task import task_with_tracking
-from .task_utils import create_success_result, get_user_and_table, mark_task_success
+from .task_utils import create_success_result, get_user_and_table, mark_task_failure, mark_task_success
 
 
 def reorder_metadata_table_columns_sync(
@@ -183,6 +184,7 @@ def reorder_metadata_table_columns_task(
         )
 
         if not result["success"]:
+            mark_task_failure(task_id, result["error"], "")
             return {
                 "success": False,
                 "error": result["error"],
@@ -227,6 +229,8 @@ def reorder_metadata_table_columns_task(
             )
         except Exception:
             pass
+
+        mark_task_failure(task_id, error_msg, traceback.format_exc())
 
         return {
             "success": False,
@@ -275,6 +279,7 @@ def reorder_metadata_table_template_columns_task(
         )
 
         if not result["success"]:
+            mark_task_failure(task_id, result["error"], "")
             return {
                 "success": False,
                 "error": result["error"],
@@ -320,6 +325,8 @@ def reorder_metadata_table_template_columns_task(
             )
         except Exception:
             pass
+
+        mark_task_failure(task_id, error_msg, traceback.format_exc())
 
         return {
             "success": False,

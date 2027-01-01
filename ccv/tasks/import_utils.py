@@ -5,6 +5,7 @@ This module contains the core import logic that can be used by both
 sync views and async RQ tasks.
 """
 
+import csv
 import io
 import json
 import re
@@ -22,6 +23,7 @@ from ccv.signals import sync_hidden_property_to_pool_columns, update_pooled_samp
 from ccv.utils import (  # noqa: F401
     create_pool_metadata_from_table_columns,
     parse_sn_source_names,
+    sample_modifier_values,
     update_pooled_sample_column_for_table,
 )
 
@@ -1793,7 +1795,7 @@ def parse_override_file(content, file_type: str) -> dict:
 
     Args:
         content: File content — str or bytes for TSV, bytes for Excel.
-        file_type: One of ``"tsv"`` or ``"excel"``.
+        file_type: One of ``"tsv"``, ``"csv"`` or ``"excel"``.
 
     Returns:
         ``{"headers": [str, ...], "rows": [[str, ...], ...]}``
@@ -1809,95 +1811,84 @@ def parse_override_file(content, file_type: str) -> dict:
         data_rows = [[str(cell).strip() if cell is not None else "" for cell in row] for row in raw_rows[1:]]
     else:
         if isinstance(content, bytes):
-            content = content.decode("utf-8")
-        lines = content.strip().split("\n")
+            content = content.decode("utf-8-sig")
+        if file_type == "csv":
+            lines = list(csv.reader(io.StringIO(content.strip())))
+        else:
+            lines = [line.rstrip("\r").split("\t") for line in content.strip().split("\n")]
         if not lines:
             return {"headers": [], "rows": []}
-        headers = [h.strip().lower() for h in lines[0].split("\t")]
-        data_rows = [line.split("\t") for line in lines[1:] if line.strip()]
+        headers = [h.strip().lower() for h in lines[0]]
+        data_rows = [row for row in lines[1:] if any(cell.strip() for cell in row)]
 
     return {"headers": headers, "rows": data_rows}
 
 
-def _compute_value_and_modifiers(rows, col_index: int, sample_count: int, metadata_column, normalize_ontology: bool):
-    """
-    Derive the default value and per-sample modifiers for one column from parsed rows.
+def _current_default_value(metadata_column) -> str:
+    """Return the value a column gives samples that have no per-sample value."""
+    if metadata_column.value:
+        return metadata_column.value
+    if metadata_column.not_applicable:
+        return "not applicable"
+    if metadata_column.not_available:
+        return "not available"
+    return ""
 
-    Mirrors the logic in ``import_sdrf_data`` but operates on a pre-parsed rows
-    list rather than the raw file content so it can be shared between the preview
-    and commit paths.
 
-    Args:
-        rows: List of row lists (one per data sample, already trimmed to sample_count).
-        col_index: Index of this column in each row.
-        sample_count: Number of samples on the target table.
-        metadata_column: ``MetadataColumn`` instance used for ontology conversion and
-            not-applicable / not-available flag detection.
-        normalize_ontology: Whether to call ``convert_sdrf_to_metadata`` for ontology
-            term normalisation.
+def _current_sample_values(metadata_column, sample_count: int) -> dict:
+    """Return each sample's current value for a column, from its default and per-sample values."""
+    default = _current_default_value(metadata_column)
+    per_sample = sample_modifier_values(metadata_column.modifiers)
+    return {number: per_sample.get(number, default) for number in range(1, sample_count + 1)}
 
-    Returns:
-        ``(value, modifiers, not_applicable, not_available)``
-    """
-    metadata_value_map = {}
-    not_applicable = False
-    not_available = False
 
-    for j, row in enumerate(rows):
+def _overridden_sample_values(
+    rows, col_index: int, sample_count: int, current: dict, metadata_column, normalize_ontology
+):
+    """Overlay the file's non-empty cells on the current values; samples without a file value keep theirs."""
+    values = dict(current)
+    for j, row in enumerate(rows[:sample_count]):
         if col_index >= len(row):
             continue
-        cell_value = row[col_index].strip() if row[col_index] else ""
+        cell_value = (row[col_index] or "").strip()
         if not cell_value:
             continue
-        if cell_value == "not applicable":
-            not_applicable = True
-            continue
-        if cell_value == "not available":
-            not_available = True
-            continue
-
-        if normalize_ontology:
-            value = metadata_column.convert_sdrf_to_metadata(cell_value)
+        if cell_value.lower() in ("not applicable", "not available") or not normalize_ontology:
+            values[j + 1] = cell_value
         else:
-            value = cell_value
+            values[j + 1] = metadata_column.convert_sdrf_to_metadata(cell_value)
+    return values
 
-        if value not in metadata_value_map:
-            metadata_value_map[value] = []
-        metadata_value_map[value].append(j)
 
-    max_value = None
-    max_count = 0
-    for v, indices in metadata_value_map.items():
-        if len(indices) > max_count:
-            max_count = len(indices)
-            max_value = v
+def _most_common_value(values: dict) -> str:
+    """Return the most common non-empty value, preferring the one seen first on ties."""
+    counts = Counter(v for v in values.values() if v)
+    if not counts:
+        return ""
+    return counts.most_common(1)[0][0]
 
+
+def _modifiers_for(values: dict, default: str) -> list:
+    """Build per-sample modifiers for every sample whose value differs from the default."""
+    samples_by_value: dict = {}
+    for number in sorted(values):
+        value = values[number]
+        if value == default:
+            continue
+        samples_by_value.setdefault(value, []).append(number)
     modifiers = []
-    for v, indices in metadata_value_map.items():
-        if v == max_value:
-            continue
-        modifier = {"samples": [], "value": v}
-        indices.sort()
-        start = indices[0]
-        end = indices[0]
-        for idx in range(1, len(indices)):
-            if indices[idx] == end + 1:
-                end = indices[idx]
-            else:
-                if start == end:
-                    modifier["samples"].append(str(start + 1))
-                else:
-                    modifier["samples"].append(f"{start + 1}-{end + 1}")
-                start = indices[idx]
-                end = indices[idx]
-        if start == end:
-            modifier["samples"].append(str(start + 1))
-        else:
-            modifier["samples"].append(f"{start + 1}-{end + 1}")
-        modifier["samples"] = ",".join(modifier["samples"])
-        modifiers.append(modifier)
-
-    return max_value, modifiers, not_applicable, not_available
+    for value, numbers in samples_by_value.items():
+        ranges = []
+        start = end = numbers[0]
+        for number in numbers[1:]:
+            if number == end + 1:
+                end = number
+                continue
+            ranges.append(str(start) if start == end else f"{start}-{end}")
+            start = end = number
+        ranges.append(str(start) if start == end else f"{start}-{end}")
+        modifiers.append({"samples": ",".join(ranges), "value": value})
+    return modifiers
 
 
 def suggest_mapping_by_name(headers: list, existing_columns) -> list:
@@ -2027,9 +2018,13 @@ def compute_column_override_diff(
                 warnings.append(f"Column ID {column_id} not found on table, skipping.")
                 continue
 
-            new_value, new_modifiers, _, _ = _compute_value_and_modifiers(
-                effective_rows, file_col_index, sample_count, col, normalize_ontology
+            current = _current_sample_values(col, sample_count)
+            values = _overridden_sample_values(
+                effective_rows, file_col_index, sample_count, current, col, normalize_ontology
             )
+            new_value = _most_common_value(values) if update_value else col.value
+            default = new_value if update_value else _current_default_value(col)
+            new_modifiers = _modifiers_for(values, default) if update_modifiers else (col.modifiers or [])
 
             columns_matched.append(
                 {
@@ -2040,18 +2035,18 @@ def compute_column_override_diff(
                     "currentValue": col.value,
                     "newValue": new_value if update_value else None,
                     "currentModifiers": col.modifiers or [],
-                    "newModifiers": new_modifiers if update_modifiers else [],
-                    "rowsChanged": sum(
-                        1 for r in effective_rows if file_col_index < len(r) and (r[file_col_index] or "").strip()
-                    ),
+                    "newModifiers": new_modifiers,
+                    "rowsChanged": sum(1 for number in values if values[number] != current[number]),
                 }
             )
         else:
             col_type = file_header.split("[")[0].strip() if "[" in file_header else "special"
             dummy = MetadataColumn(name=file_header, type=col_type, value="", modifiers=[])
-            new_value, new_modifiers, _, _ = _compute_value_and_modifiers(
-                effective_rows, file_col_index, sample_count, dummy, normalize_ontology
+            values = _overridden_sample_values(
+                effective_rows, file_col_index, sample_count, {}, dummy, normalize_ontology
             )
+            new_value = _most_common_value(values)
+            new_modifiers = _modifiers_for(values, new_value)
             columns_to_add.append(
                 {
                     "fileHeader": file_header,
