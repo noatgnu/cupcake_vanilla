@@ -341,6 +341,8 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
         For detail views (accessing by ID), allows access to CCM tables too.
         """
         base_queryset = super().get_queryset().select_related("owner", "lab_group")
+        if getattr(self, "detail", False) and self.request.user.is_authenticated:
+            return base_queryset.order_by("-created_at", "name")
         queryset = base_queryset
 
         # For list views, only show CCV metadata tables
@@ -941,8 +943,8 @@ class MetadataTableViewSet(FilterMixin, viewsets.ModelViewSet):
         serializer.save()
 
     def perform_destroy(self, instance):
-        """Ensure user has edit permissions before deleting."""
-        if not instance.can_edit(self.request.user):
+        """Ensure user has delete permissions before deleting."""
+        if not instance.can_delete(self.request.user):
             raise PermissionDenied("You don't have permission to delete this metadata table")
         super().perform_destroy(instance)
 

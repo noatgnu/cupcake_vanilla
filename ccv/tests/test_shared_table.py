@@ -67,10 +67,10 @@ class GenerateShareTokenTest(TestCase):
         self.assertNotEqual(r1.data["share_token"], r2.data["share_token"])
 
     def test_non_owner_cannot_generate(self):
-        """Non-owner sees the table as not found (private queryset filtering)."""
+        """Non-owner is refused."""
         self.client.force_authenticate(user=self.other)
         response = self.client.post(f"/api/v1/metadata-tables/{self.table.id}/generate_share_token/")
-        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_unauthenticated_cannot_generate(self):
         """Unauthenticated request is rejected before it reaches the view."""
